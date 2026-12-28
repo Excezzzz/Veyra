@@ -121,6 +121,9 @@ pub fn state() -> Value {
     json!({"tunnel":vpn,"domains":domains,"enabled":system(&["is-enabled","--quiet",UNIT]),"running":system(&["is-active","--quiet",UNIT]),"vpn":vpn["up"]==true,"syncing":job.contains("ActiveState=activating"),"failed":job.contains("ActiveState=failed")})
 }
 pub fn request(mode: &str) -> Result<Value, String> {
+    if matches!(mode, "on" | "now") && super::archive::system_package() {
+        system(&["daemon-reload"]);
+    }
     match mode {
         "on" | "off" => {
             if !system(&[

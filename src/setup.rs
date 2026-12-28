@@ -7,7 +7,7 @@ use crate::native::node_job;
 #[cfg(unix)]
 fn node_job(args: &[&str]) -> Result<Value> {
     use std::{io::Write, process::Stdio};
-    let mut child = Command::new(archive::home().join(".local/bin/statusnik-backup"))
+    let mut child = Command::new(archive::worker_path())
         .args(["node", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

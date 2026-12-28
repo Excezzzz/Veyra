@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCREENSHOTS = {'docs/files.png': 'd45a68099651c69652c84b9d49fcca1caa20e1a65fca6717df489ae03e53e2a1', 'docs/overview.png': '97f75450ec1a91969defc55215c541a7db564d90da89d59d51e5a49a18a13ea3'}
 ASSETS = (
     *SCREENSHOTS,
-    "packaging/release-install.sh", "packaging/veyra-scheduled.service",
+    "packaging/uninstall.sh", "packaging/release-install.sh", "packaging/veyra-scheduled.service",
     "LICENSE", "README.md", "vendor/zbus/LICENSE", "ui/mark.svg", "packaging/release.md",
     "packaging/statusnik-vault.desktop", "packaging/statusnik-backup.service",
     "packaging/statusnik-vault.service",
@@ -95,7 +95,7 @@ Maintainer: Veyra <maintainer@example.invalid>
 Depends: libc6 (>= {glibc}), libgcc-s1, libsqlite3-0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, systemd, dbus-user-session, fonts-dejavu-core, openssh-client, iproute2, coreutils, age, curl, ca-certificates
 Suggests: bubblewrap, poppler-utils, libarchive-tools, librsvg2-bin
 Description: Veyra encrypted backup tools for user sessions
- See /usr/lib/veyra/packaging/release.md for per-user setup.
+ Open Veyra from the applications menu or run veyra for the CLI.
 """)
     archive(tmp, tmp / "control.tar.gz", "control")
     archive(tmp / "pkg", tmp / "data.tar.gz", "usr")
@@ -122,14 +122,23 @@ Requires: glibc >= {glibc}
 Requires: systemd dbus-daemon dejavu-sans-fonts openssh-clients iproute coreutils age curl ca-certificates vulkan-loader libwayland-client libxkbcommon-x11 libxcb sqlite-libs
 
 %description
-See /usr/lib/veyra/packaging/release.md for per-user setup.
+Open Veyra from the applications menu or run veyra for the CLI.
 
 %install
 mkdir -p "%{{buildroot}}"
 cp -a "%{{_topdir}}/pkg/usr" "%{{buildroot}}/"
 
+touch "%{{buildroot}}/usr/lib/veyra/rpm"
+
 %files
 /usr/lib/veyra
+/usr/bin/veyra
+/usr/share/applications/statusnik-vault.desktop
+/usr/share/icons/hicolor/scalable/apps/veyra.svg
+/usr/share/licenses/veyra
+/usr/lib/systemd/user/statusnik-backup.service
+/usr/lib/systemd/user/statusnik-vault.service
+/usr/lib/systemd/user/veyra-scheduled.service
 """)
     run("rpmbuild", "--define", "_buildhost reproducible.invalid",
         "--define", "_binary_payload w3.zstdio", "--define", f"_dbpath {tmp}/rpmdb", "--define", f"_topdir {tmp}", "-bb", spec)
@@ -179,6 +188,28 @@ def build(tmp, out):
                        check=True)
         if PRIVATE.search(exe.read_bytes()):
             sys.exit("Review Windows bootstrap")
+    # Native packages own all launchers and units. Only the tarball needs an installer.
+    usr = tmp / "pkg/usr"
+    for name in list(payload.iterdir()):
+        if name.name != "bin":
+            shutil.rmtree(name) if name.is_dir() else name.unlink()
+    for source, target in [
+        ("ui/mark.svg", "share/icons/hicolor/scalable/apps/veyra.svg"),
+        ("LICENSE", "share/licenses/veyra/LICENSE"),
+        ("vendor/zbus/LICENSE", "share/licenses/veyra/zbus-LICENSE"),
+    ]:
+        stage(source, usr / target)
+    stage("packaging/uninstall.sh", payload / "uninstall.sh")
+    (usr / "bin").mkdir()
+    (usr / "bin/veyra").symlink_to("../lib/veyra/bin/statusnik-backup")
+    desktop = usr / "share/applications/statusnik-vault.desktop"
+    desktop.parent.mkdir(parents=True)
+    desktop.write_text((tmp / base / "packaging/statusnik-vault.desktop").read_text()
+                       .replace("Exec=statusnik-vault", "Exec=/usr/lib/veyra/bin/statusnik-vault"))
+    units = usr / "lib/systemd/user"
+    units.mkdir(parents=True)
+    for service in (tmp / base / "packaging").glob("*.service"):
+        (units / service.name).write_text(service.read_text().replace("%h/.local/bin/", "/usr/lib/veyra/bin/"))
     deb(tmp, out, version, glibc)
     rpm(tmp, out, version, glibc)
     lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"

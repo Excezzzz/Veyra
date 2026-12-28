@@ -7,15 +7,15 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 | Desktop | Ready to install |
 | --- | --- |
 | Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.10/veyra-1.6.0-beta.10-windows-x64.exe) |
-| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.11/veyra_1.5.11-1_amd64.deb) |
-| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.11/veyra-1.5.11-1.x86_64.rpm) |
-| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.11/veyra-1.5.11-linux-x86_64.tar.gz) |
+| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.12/veyra_1.5.12-1_amd64.deb) |
+| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.12/veyra-1.5.12-1.x86_64.rpm) |
+| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.12/veyra-1.5.12-linux-x86_64.tar.gz) |
 
 **Windows** — check the download, move the EXE to a permanent folder and open it.
 
-**Linux** — [install the package and finish user setup](packaging/release.md#install).
+**Linux** — open the DEB or RPM in your software installer, then launch **Veyra** from the applications menu. [Other installation options](packaging/release.md#install).
 
-[All releases and checksums](https://github.com/Excezzzz/Veyra/releases)
+[Uninstall Linux or a server node](packaging/release.md#uninstall) · [All releases and checksums](https://github.com/Excezzzz/Veyra/releases)
 
 ![Veyra showing backup activity, storage use and six demo servers](docs/overview.png)
 
@@ -27,7 +27,7 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 ## Updates
 
-In **Settings → Updates**, choose **Check now** or enable automatic downloads. Enable **Install automatically on next launch** to apply verified updates after exiting the tray. Veyra defers installation while a backup is running.
+In **Settings → Updates**, choose **Check now** or enable automatic downloads. Open downloaded DEB and RPM updates in your package manager. On Windows and portable Linux, enable **Install automatically on next launch** to apply verified updates after exiting the tray. Veyra defers installation while a backup is running.
 
 ## Find a file
 

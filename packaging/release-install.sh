@@ -64,9 +64,6 @@ done
 stage 644 ui/mark.svg "$icon"
 stage 644 packaging/statusnik-vault.desktop "$desktop"
 for unit in "${services[@]}"; do stage 644 "packaging/$unit" "$units/$unit"; done
-for tool in age age-keygen; do
-    [[ -x "$bin/$tool" ]] || stage link "/usr/bin/$tool" "$bin/$tool"
-done
 stage link statusnik-backup "$bin/veyra"
 for i in "${!staged[@]}"; do ln -PT -- "${staged[i]}" "${destinations[i]}"; done
 echo "Run systemctl --user daemon-reload. Follow README.md before enabling scheduling."

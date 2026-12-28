@@ -102,7 +102,20 @@ fn version(text: &str) -> Option<Version> {
     );
     parts.next().is_none().then_some(result)
 }
+pub fn packaged() -> bool {
+    #[cfg(unix)]
+    { crate::archive::system_package() }
+    #[cfg(windows)]
+    { false }
+}
 fn asset(v: &str) -> String {
+    if packaged() {
+        return if Path::new("/usr/lib/veyra/rpm").is_file() {
+            format!("veyra-{v}-1.x86_64.rpm")
+        } else {
+            format!("veyra_{v}-1_amd64.deb")
+        };
+    }
     if cfg!(windows) {
         format!("veyra-{v}-windows-x64.exe")
     } else {
@@ -220,6 +233,7 @@ fn remember(dir: &Path, v: &str, manifest: &Path, sig: &Path) -> io::Result<()> 
         f.as_file().sync_all()?;
         f.persist(dir.join(format!("{v}-{name}")))?;
     }
+    if packaged() { return Ok(()); }
     let mut pending = NamedTempFile::new_in(dir)?;
     pending.write_all(v.as_bytes())?;
     pending.as_file().sync_all()?;
@@ -420,6 +434,7 @@ fn exclusive(path: &Path) -> io::Result<File> {
     Ok(lock)
 }
 pub fn startup() -> bool {
+    if packaged() { return false; }
     if child_token().is_some() {
         return false;
     }

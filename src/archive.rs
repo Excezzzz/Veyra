@@ -25,6 +25,27 @@ pub use nodes::HOSTS;
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").expect("HOME"))
 }
+#[cfg(unix)]
+pub fn system_package() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.parent() == Some(Path::new("/usr/lib/veyra/bin")))
+}
+#[cfg(unix)]
+pub fn worker_path() -> PathBuf {
+    if system_package() {
+        PathBuf::from("/usr/lib/veyra/bin/statusnik-backup")
+    } else {
+        home().join(".local/bin/statusnik-backup")
+    }
+}
+#[cfg(unix)]
+pub fn age_tool(name: &str) -> PathBuf {
+    let system = Path::new("/usr/bin").join(name);
+    if system_package() || system.is_file() {
+        system
+    } else {
+        home().join(".local/bin").join(name)
+    }
+}
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct CopyInfo {
     pub host: String,
@@ -376,7 +397,7 @@ impl Session {
             .open(path)
             .map_err(|_| "Архив недоступен")?;
         let stamp = stamp(&input.metadata().map_err(|_| "Ошибка чтения")?);
-        let mut child = Command::new(home().join(".local/bin/age"))
+        let mut child = Command::new(age_tool("age"))
             .arg("-d")
             .arg("-i")
             .arg(key)

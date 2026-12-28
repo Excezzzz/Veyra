@@ -144,7 +144,7 @@ fn public(p: &Path) -> Result<String> {
     let m = p.symlink_metadata()?;
     ensure!(m.is_file() && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o077 == 0);
     let data = run(
-        Command::new(home().join(".local/bin/age-keygen"))
+        Command::new(archive::age_tool("age-keygen"))
             .arg("-y")
             .arg(p),
         &[],
@@ -166,7 +166,7 @@ fn lock() -> Result<File> {
     Ok(f)
 }
 fn age() -> Command {
-    Command::new(home().join(".local/bin/age"))
+    Command::new(archive::age_tool("age"))
 }
 fn rotate() -> Result<String> {
     ensure!(!HOSTS.is_empty(), "no nodes");
@@ -177,7 +177,7 @@ fn replace_key(identity: &Path, notify: impl FnOnce(&str) -> Result<()>) -> Resu
     let old = public(identity)?;
     let mut tmp = NamedTempFile::new_in(identity.parent().unwrap())?;
     tmp.write_all(&run(
-        &mut Command::new(home().join(".local/bin/age-keygen")),
+        &mut Command::new(archive::age_tool("age-keygen")),
         &[],
     )?)?;
     tmp.write_all(b"\n")?;
@@ -221,7 +221,7 @@ fn publish(new: &str) -> Result<()> {
     Ok(())
 }
 // Existing 1.5.7/1.5.8 nodes speak the same collection protocol.
-const PREVIOUS_WORKER: &str = "abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
+const PREVIOUS_WORKER: &str = "bbca961c635c1f78eb2b5fa662615e1ed90a48a4b6678ea10bbf9b4f020b2577|abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
 fn remote(h: &str, action: &str) -> Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let bytes = fs::read(exe)?;
@@ -314,7 +314,7 @@ Transport: vpn HOST | domain HOST NAME PORT | serve HOST IP:PORT"
             if !key().try_exists()? {
                 let mut f = NamedTempFile::new_in(&dir)?;
                 f.write_all(&run(
-                    &mut Command::new(home().join(".local/bin/age-keygen")),
+                    &mut Command::new(archive::age_tool("age-keygen")),
                     &[],
                 )?)?;
                 f.as_file().sync_all()?;

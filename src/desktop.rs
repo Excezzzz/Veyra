@@ -4866,7 +4866,10 @@ impl Desk {
                         ),
                 )
             });
+        let packaged = update::packaged();
         let updates = match &self.updates {
+            update::State::Idle if packaged => self.tr("Install updates with your system package manager.", "Обновления устанавливаются через пакетный менеджер системы."),
+            update::State::Ready(_) if packaged => self.tr("Verified. Open the downloaded package to install.", "Подпись проверена. Откройте скачанный пакет для установки."),
             update::State::Idle if p.auto_updates && p.auto_install => self.tr("Updates install on the next launch.", "Обновления установятся при следующем запуске."),
             update::State::Ready(_) if p.auto_updates && p.auto_install => self.tr("Verified. Quit and reopen Veyra to install.", "Подпись проверена. Выйдите из Veyra и откройте её снова."),
             update::State::Idle => self.tr("Installation requires your confirmation.", "Установку вы запускаете сами."),
@@ -4900,7 +4903,7 @@ impl Desk {
                         if *on { s.check_updates(false, cx); }
                         cx.notify();
                     }))))
-            .when(p.auto_updates, |r| r.child(self.enter(toggle(
+            .when(p.auto_updates && !packaged, |r| r.child(self.enter(toggle(
                 "install-updates",
                 self.tr("Install automatically on next launch", "Устанавливать при следующем запуске"),
                 p.auto_install, |p, v| p.auto_install = v,

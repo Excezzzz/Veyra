@@ -83,7 +83,7 @@ async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'stati
 }
 #[cfg(unix)]
 fn backup_job(args: &[&str]) -> Result<Value> {
-    let out = Command::new(archive::home().join(".local/bin/statusnik-backup"))
+    let out = Command::new(archive::worker_path())
         .args(args)
         // SSH and archive diagnostics may include paths, credentials or remote text.
         .stderr(std::process::Stdio::null())
@@ -276,7 +276,7 @@ fn compare_identity(path: &Path) -> Result<bool> {
         if !m.is_file() || m.len() > 8192 {
             return Err("Expected a small regular identity file".into());
         }
-        let result = Command::new(home.join(".local/bin/age-keygen"))
+        let result = Command::new(archive::age_tool("age-keygen"))
             .arg("-y")
             .stdin(file)
             .stderr(Stdio::null())

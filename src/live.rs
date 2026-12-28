@@ -121,7 +121,7 @@ pub(super) fn fetch(alias: &str, endpoint: &str, direct: bool, path: &str) -> Re
     if direct {
         cmd.arg("-oProxyCommand=none");
     } else {
-        let worker = archive::home().join(".local/bin/statusnik-backup");
+        let worker = archive::worker_path();
         let p = worker
             .to_str()
             .filter(|s| !s.contains(['\'', '%', '\n', '\r']))
