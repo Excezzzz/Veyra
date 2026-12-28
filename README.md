@@ -2,14 +2,28 @@
 
 Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted snapshots, and restore a single file or a configured service.
 
+## Download
+
+| Desktop | Ready to install |
+| --- | --- |
+| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.6/veyra-1.6.0-beta.6-windows-x64.exe) |
+| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra_1.5.8-1_amd64.deb) |
+| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra-1.5.8-1.x86_64.rpm) |
+| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra-1.5.8-linux-x86_64.tar.gz) |
+
+**Windows** — check the download, move the EXE to a permanent folder and open it.
+
+**Linux** — [install the package and finish user setup](packaging/release.md#install).
+
+[All releases and checksums](https://github.com/Excezzzz/Veyra/releases)
+
 ![Veyra showing backup activity, storage use and six demo servers](docs/overview.png)
 
 ## First backup
 
-1. [Install Veyra](packaging/release.md) on Linux x86-64. Windows x64 beta runs natively and supports node setup, scheduled backups, local export and server recovery.
-2. Verify the server’s SSH host key and set up key-based login. In **Connect server**, enter the SSH alias and IP address. VPN is the default.
-3. Choose **Docker** or **Native** (bubblewrap). Select the files and click **Install and test**. The trial needs over 20 GiB free on the laptop.
-4. Save an offline copy of `~/.config/statusnik-backup/identity`. Restart Veyra and enable **Scheduled backups** in Settings.
+1. Verify the SSH host key and configure key-based login. Open **Connect server** and enter the server details. VPN is the default.
+2. Choose **Docker** or **Native** (bubblewrap). Select files and click **Install and test**. Linux requires over 20 GiB free for the trial.
+3. Save an offline copy of your recovery key. Restart Veyra and enable **Scheduled backups** in Settings.
 
 ## Find a file
 
