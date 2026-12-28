@@ -2,18 +2,18 @@
 
 ## Install
 
-[Download your package](https://github.com/Excezzzz/Veyra/releases/tag/v1.5.9). Check the file against SHA256SUMS. Open a terminal in your downloads folder and run the command for your distribution.
+[Download your package](https://github.com/Excezzzz/Veyra/releases/tag/v1.5.10). Check the file against SHA256SUMS. Open a terminal in your downloads folder and run the command for your distribution.
 
 **Debian 13 or Ubuntu 24.04**
 
 ```sh
-sudo apt install ./veyra_1.5.9-1_amd64.deb
+sudo apt install ./veyra_1.5.10-1_amd64.deb
 ```
 
 **Fedora 43**
 
 ```sh
-sudo dnf install ./veyra-1.5.9-1.x86_64.rpm
+sudo dnf install ./veyra-1.5.10-1.x86_64.rpm
 ```
 
 **Finish setup** as your desktop user. The package places the application in `/usr/lib/veyra`. This step adds the launcher and user services.
@@ -28,12 +28,16 @@ Open **Veyra** from the applications menu and [connect a server](../README.md#fi
 **Portable Linux archive** — install age, curl and the [desktop dependencies](#dependencies), then run these commands instead.
 
 ```sh
-tar -xzf veyra-1.5.9-linux-x86_64.tar.gz
+tar -xzf veyra-1.5.10-linux-x86_64.tar.gz
 bash veyra/packaging/release-install.sh
 systemctl --user daemon-reload
 ```
 
 ## Upgrade
+
+To update the user installation automatically, enable both switches in **Settings → Appearance → Updates**. Quit from the tray and reopen Veyra after the download. This updates the binaries in ~/.local/bin. Use your package manager to update the system copy in /usr/lib/veyra.
+
+### Manual upgrade
 
 For upgrades wait for the backup job to finish, stop the user
 scheduler, close the GUI, save previous user files and securely back up the

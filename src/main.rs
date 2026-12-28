@@ -240,6 +240,9 @@ fn main() {
     }
     let folder = archive::home().join(".config/statusnik-backup");
     std::fs::create_dir_all(&folder).expect("Veyra config folder");
+    if update::startup() {
+        return;
+    }
     let instance = std::fs::File::options()
         .append(true)
         .create(true)

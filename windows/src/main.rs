@@ -93,9 +93,9 @@ fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     if std::env::args_os().len() == 1
         || (std::env::args_os().len() == 2
-            && std::env::args_os()
-                .nth(1)
-                .is_some_and(|s| s == "--relaunch"))
+            && std::env::args_os().nth(1).is_some_and(|s| {
+                s == "--relaunch" || s.to_string_lossy().starts_with("--updated=")
+            }))
     {
         native::start();
         return std::process::ExitCode::SUCCESS;

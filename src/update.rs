@@ -1,4 +1,4 @@
-//! Download only. Never run a release asset, script or URL supplied by metadata.
+//! Only install versioned, signed releases from the fixed repository.
 use ring::digest::{Context, SHA256};
 use std::{
     fs::{self, File},
@@ -171,19 +171,12 @@ fn fetch(dir: &Path, v: &str) -> io::Result<PathBuf> {
     let base = format!("{REPO}/v{v}");
     let manifest = download(dir, &format!("{base}/SHA256SUMS"), 65536)?;
     let sig = download(dir, &format!("{base}/SHA256SUMS.sig"), 8192)?;
-    verify(manifest.path(), sig.path())?;
     let name = asset(v);
-    let sums = fs::read_to_string(manifest.path())?;
-    let mut hashes = sums
-        .lines()
-        .filter_map(|l| l.strip_suffix(&format!("  {name}")));
-    let hash = hashes.next().ok_or_else(invalid)?;
-    if hashes.next().is_some() || hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(invalid());
-    }
+    let hash = signed_hash(manifest.path(), sig.path(), &name)?;
     let path = dir.join(&name);
     if path.try_exists()? {
         if path.symlink_metadata()?.is_file() && digest(&path)? == hash {
+            remember(dir, v, manifest.path(), sig.path())?;
             return Ok(path);
         }
         return Err(invalid());
@@ -194,14 +187,304 @@ fn fetch(dir: &Path, v: &str) -> io::Result<PathBuf> {
     }
     file.as_file().sync_all()?;
     file.persist_noclobber(&path)?;
+    remember(dir, v, manifest.path(), sig.path())?;
     Ok(path)
 }
-pub fn check() -> io::Result<Option<PathBuf>> {
-    let dir = crate::archive::home().join(".cache/veyra/updates");
+pub fn check(manual: bool) -> io::Result<Option<PathBuf>> {
+    let dir = cache();
     fs::create_dir_all(&dir)?;
     let list = download(&dir, API, 4 << 20)?;
     let releases: Vec<serde_json::Value> = serde_json::from_reader(list.reopen()?)?;
     latest(&releases, env!("CARGO_PKG_VERSION"))
-        .map(|v| fetch(&dir, &v))
+        .map(|v| {
+            if fs::read_to_string(dir.join("failed")).ok().as_ref() == Some(&v) {
+                if !manual {
+                    return Err(invalid());
+                }
+                fs::remove_file(dir.join("failed"))?;
+            }
+            fetch(&dir, &v)
+        })
         .transpose()
+}
+
+fn cache() -> PathBuf {
+    crate::archive::home().join(".cache/veyra/updates")
+}
+
+fn remember(dir: &Path, v: &str, manifest: &Path, sig: &Path) -> io::Result<()> {
+    use std::io::Write;
+    for (name, input) in [("SHA256SUMS", manifest), ("SHA256SUMS.sig", sig)] {
+        let mut f = NamedTempFile::new_in(dir)?;
+        io::copy(&mut File::open(input)?, &mut f)?;
+        f.as_file().sync_all()?;
+        f.persist(dir.join(format!("{v}-{name}")))?;
+    }
+    let mut pending = NamedTempFile::new_in(dir)?;
+    pending.write_all(v.as_bytes())?;
+    pending.as_file().sync_all()?;
+    pending.persist(dir.join("pending"))?;
+    Ok(())
+}
+
+fn signed_hash(manifest: &Path, sig: &Path, name: &str) -> io::Result<String> {
+    verify(manifest, sig)?;
+    let sums = fs::read_to_string(manifest)?;
+    let mut hashes = sums
+        .lines()
+        .filter_map(|l| l.strip_suffix(&format!("  {name}")));
+    let hash = hashes.next().ok_or_else(invalid)?;
+    if hashes.next().is_some() || hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    Ok(hash.to_owned())
+}
+
+fn newer(v: &str, installed: &str) -> bool {
+    version(v).is_some_and(|id| version(installed).is_some_and(|old| id > old))
+        && (installed.contains("-beta.") || !v.contains('-'))
+}
+
+fn verified_copy(dir: &Path, v: &str) -> io::Result<NamedTempFile> {
+    let name = asset(v);
+    let hash = signed_hash(
+        &dir.join(format!("{v}-SHA256SUMS")),
+        &dir.join(format!("{v}-SHA256SUMS.sig")),
+        &name,
+    )?;
+    let mut copy = NamedTempFile::new_in(dir)?;
+    let source = File::open(dir.join(name))?;
+    if !source.metadata()?.is_file()
+        || io::copy(&mut source.take((512 << 20) + 1), &mut copy)? > 512 << 20
+    {
+        return Err(invalid());
+    }
+    if digest(copy.path())? != hash {
+        return Err(invalid());
+    }
+    Ok(copy)
+}
+
+struct Replacement {
+    target: PathBuf,
+    backup: PathBuf,
+    staged: NamedTempFile,
+}
+impl Replacement {
+    fn prepare(target: &Path, source: impl Read) -> io::Result<Self> {
+        let parent = target.parent().ok_or_else(invalid)?;
+        let metadata = target.symlink_metadata()?;
+        if !metadata.is_file() {
+            return Err(invalid());
+        }
+        let mut staged = NamedTempFile::new_in(parent)?;
+        if io::copy(&mut source.take((256 << 20) + 1), &mut staged)? > 256 << 20 {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            staged
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(0o755))?;
+        }
+        staged.as_file().sync_all()?;
+        let mut backup = target.as_os_str().to_os_string();
+        backup.push(".veyra-previous");
+        Ok(Self {
+            target: target.into(),
+            backup: backup.into(),
+            staged,
+        })
+    }
+    fn swap(self) -> io::Result<(PathBuf, PathBuf)> {
+        if self.backup.try_exists()? {
+            fs::remove_file(&self.backup)?
+        }
+        #[cfg(unix)]
+        fs::hard_link(&self.target, &self.backup)?;
+        #[cfg(windows)]
+        fs::rename(&self.target, &self.backup)?;
+        if let Err(e) = self.staged.persist(&self.target) {
+            #[cfg(windows)]
+            fs::rename(&self.backup, &self.target)?;
+            return Err(e.error);
+        }
+        Ok((self.target, self.backup))
+    }
+}
+#[cfg(unix)]
+fn prepare(exe: &Path, package: &NamedTempFile) -> io::Result<Vec<Replacement>> {
+    let dir = exe.parent().ok_or_else(invalid)?;
+    if exe != crate::archive::home().join(".local/bin/statusnik-vault") {
+        return Err(invalid());
+    }
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(package.reopen()?));
+    let mut files = Vec::new();
+    for item in tar.entries()? {
+        let entry = item?;
+        for name in ["statusnik-backup", "statusnik-sync", "statusnik-vault"] {
+            if entry.path_bytes().as_ref() == format!("veyra/bin/{name}").as_bytes() {
+                let target = dir.join(name);
+                if !entry.header().entry_type().is_file()
+                    || files.iter().any(|f: &Replacement| f.target == target)
+                {
+                    return Err(invalid());
+                }
+                files.push(Replacement::prepare(&target, entry)?);
+                break;
+            }
+        }
+    }
+    if files.len() != 3 {
+        return Err(invalid());
+    }
+    files.sort_by_key(|f| f.target == exe);
+    Ok(files)
+}
+#[cfg(windows)]
+fn prepare(exe: &Path, package: &NamedTempFile) -> io::Result<Vec<Replacement>> {
+    Ok(vec![Replacement::prepare(exe, package.reopen()?)?])
+}
+
+fn replace(files: Vec<Replacement>, start: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let mut applied = Vec::new();
+    let result = (|| {
+        for f in files {
+            applied.push(f.swap()?);
+        }
+        start()
+    })();
+    if result.is_err() {
+        let mut error = None;
+        for (target, backup) in applied.into_iter().rev() {
+            if let Err(e) = fs::rename(backup, target) {
+                error = Some(e);
+            }
+        }
+        if let Some(e) = error {
+            return Err(e);
+        }
+    }
+    result
+}
+
+fn child_token() -> Option<String> {
+    let arg = std::env::args_os().nth(1)?.into_string().ok()?;
+    let token = arg.strip_prefix("--updated=")?;
+    (token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())).then(|| token.to_owned())
+}
+pub fn ready() {
+    if let Some(token) = child_token() {
+        let _ = File::create_new(cache().join(format!("ready-{token}")));
+    }
+}
+fn launch(exe: &Path, dir: &Path) -> io::Result<std::process::Child> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::time::{Duration, Instant};
+    let mut random = [0; 16];
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| invalid())?;
+    let token = format!("{:032x}", u128::from_be_bytes(random));
+    let ack = dir.join(format!("ready-{token}"));
+    let mut child = Command::new(exe)
+        .arg(format!("--updated={token}"))
+        .spawn()?;
+    let start = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if ack.is_file() {
+            let _ = fs::remove_file(ack);
+            return Ok(child);
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(io::Error::other("Updated desktop did not open"))
+}
+fn exclusive(path: &Path) -> io::Result<File> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+pub fn startup() -> bool {
+    if child_token().is_some() {
+        return false;
+    }
+    let dir = cache();
+    let pending = dir.join("pending");
+    if !pending.is_file() || !crate::desktop::auto_install_enabled() {
+        return false;
+    }
+    let config = crate::archive::home().join(".config/statusnik-backup");
+    let Ok(_update) = exclusive(&dir.join("install.lock")) else {
+        return false;
+    };
+    let Ok(window) = exclusive(&config.join("window.lock")) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let job = config.join("job.lock");
+    #[cfg(windows)]
+    let job = crate::archive::home().join("schedule.lock");
+    let Ok(_job) = exclusive(&job) else {
+        return false;
+    };
+    let Ok(v) = fs::read_to_string(&pending) else {
+        return false;
+    };
+    if !newer(&v, env!("CARGO_PKG_VERSION")) {
+        let _ = fs::remove_file(pending);
+        return false;
+    }
+    let install = || -> io::Result<std::process::Child> {
+        let exe = std::env::current_exe()?;
+        let package = verified_copy(&dir, &v)?;
+        let files = prepare(&exe, &package)?;
+        fs::remove_file(&pending)?;
+        let mut running = None;
+        replace(files, || {
+            drop(window);
+            running = Some(launch(&exe, &dir)?);
+            Ok(())
+        })?;
+        #[cfg(unix)]
+        let _ = Command::new("/usr/bin/systemctl")
+            .args(["--user", "try-restart", "statusnik-vault.service"])
+            .status();
+        running.ok_or_else(invalid)
+    };
+    match install() {
+        Ok(child) => {
+            let _ = fs::remove_file(dir.join("failed"));
+            drop((_job, _update));
+            // A systemd service with ExitType=main terminates the whole group
+            // when the original process exits.
+            #[cfg(unix)]
+            {
+                let mut child = child;
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            drop(child);
+            true
+        }
+        Err(_) => {
+            let _ = fs::remove_file(pending);
+            let _ = fs::write(dir.join("failed"), v);
+            false
+        }
+    }
 }

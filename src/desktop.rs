@@ -37,6 +37,7 @@ struct Prefs {
     accent: usize,
     compact: bool,
     auto_updates: bool,
+    auto_install: bool,
     auto_preview: bool,
     media_enabled: bool,
     close_to_tray: bool,
@@ -59,6 +60,7 @@ impl Default for Prefs {
             accent: 5,
             compact: false,
             auto_updates: false,
+            auto_install: false,
             auto_preview: true,
             media_enabled: true,
             close_to_tray: true,
@@ -74,6 +76,10 @@ impl Default for Prefs {
             places: Default::default(),
         }
     }
+}
+pub(super) fn auto_install_enabled() -> bool {
+    let prefs = Prefs::load();
+    prefs.auto_updates && prefs.auto_install
 }
 impl Prefs {
     fn speed(&self) -> f32 {
@@ -655,14 +661,14 @@ impl Desk {
         s.style(w, cx);
         s.refresh(cx);
         if s.prefs.auto_updates {
-            s.check_updates(cx);
+            s.check_updates(false, cx);
         }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(86400)).await;
                 if this.update(cx, |s, cx| {
                     if s.prefs.auto_updates {
-                        s.check_updates(cx);
+                        s.check_updates(false, cx);
                     }
                 }).is_err() { break; }
             }
@@ -1409,7 +1415,7 @@ impl Desk {
                 .into();
         }
     }
-    fn check_updates(&mut self, cx: &mut Context<Self>) {
+    fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
         use update::State;
         if matches!(self.updates, State::Checking) {
             return;
@@ -1417,7 +1423,7 @@ impl Desk {
         self.updates = State::Checking;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = worker(|| update::check().map_err(|e| e.to_string())).await;
+            let result = worker(move || update::check(manual).map_err(|e| e.to_string())).await;
             let _ = this.update(cx, |s, cx| {
                 s.updates = match result {
                     Ok(Some(file)) => State::Ready(file),
@@ -4847,6 +4853,8 @@ impl Desk {
                 )
             });
         let updates = match &self.updates {
+            update::State::Idle if p.auto_updates && p.auto_install => self.tr("Updates install on the next launch.", "Обновления установятся при следующем запуске."),
+            update::State::Ready(_) if p.auto_updates && p.auto_install => self.tr("Verified. Quit and reopen Veyra to install.", "Подпись проверена. Выйдите из Veyra и откройте её снова."),
             update::State::Idle => self.tr("Installation requires your confirmation.", "Установку вы запускаете сами."),
             update::State::Checking => self.tr("Checking GitHub and verifying the download…", "Проверка GitHub и подписи обновления…"),
             update::State::Current => self.tr("Up to date", "Установлена последняя версия"),
@@ -4863,9 +4871,14 @@ impl Desk {
                     .on_change(cx.listener(|s, on: &bool, _, cx| {
                         s.prefs.auto_updates = *on;
                         s.persist();
-                        if *on { s.check_updates(cx); }
+                        if *on { s.check_updates(false, cx); }
                         cx.notify();
                     }))))
+            .when(p.auto_updates, |r| r.child(toggle(
+                "install-updates",
+                self.tr("Install automatically on next launch", "Устанавливать при следующем запуске"),
+                p.auto_install, |p, v| p.auto_install = v,
+            )))
             .child(row().gap_3().min_h(rems(3.25))
                 .child(self.muted(format!("Veyra {} · {updates}", env!("CARGO_PKG_VERSION"))).flex_1())
                 .when(matches!(self.updates, update::State::Ready(_)), |r| {
@@ -4874,7 +4887,7 @@ impl Desk {
                 })
                 .when(!matches!(self.updates, update::State::Checking), |r| {
                     r.child(self.btn("check-update", self.tr("Check now", "Проверить"), I::Download, false, cx,
-                        |s, _, cx| s.check_updates(cx)))
+                        |s, _, cx| s.check_updates(true, cx)))
                 }));
         let sync_switch = Switch::new("auto")
             .checked(enabled)
@@ -6091,6 +6104,7 @@ fn open_desktop(cx: &mut gpui::App, current: Current, settings: bool) {
         },
         move |w, cx| {
             w.set_window_title("Veyra");
+            w.on_next_frame(|_, _| update::ready());
             #[cfg(windows)]
             tray::install(w);
             let view = cx.new(|cx| Desk::new(w, cx));

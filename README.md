@@ -6,10 +6,10 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 | Desktop | Ready to install |
 | --- | --- |
-| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.8/veyra-1.6.0-beta.8-windows-x64.exe) |
-| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.9/veyra_1.5.9-1_amd64.deb) |
-| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.9/veyra-1.5.9-1.x86_64.rpm) |
-| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.9/veyra-1.5.9-linux-x86_64.tar.gz) |
+| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.9/veyra-1.6.0-beta.9-windows-x64.exe) |
+| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.10/veyra_1.5.10-1_amd64.deb) |
+| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.10/veyra-1.5.10-1.x86_64.rpm) |
+| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.10/veyra-1.5.10-linux-x86_64.tar.gz) |
 
 **Windows** — check the download, move the EXE to a permanent folder and open it.
 
@@ -27,7 +27,7 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 ## Updates
 
-In **Settings → Appearance → Updates**, choose **Check now** or enable automatic downloads. Veyra verifies the signature and checksum before showing the file. Install it when your backups have finished.
+In **Settings → Appearance → Updates**, choose **Check now** or enable automatic downloads. Enable **Install automatically on next launch** to apply verified updates after exiting the tray. Veyra defers installation while a backup is running.
 
 ## Find a file
 

@@ -300,6 +300,9 @@ pub fn relaunch() -> Result<()> {
     Ok(())
 }
 pub fn start() {
+    if crate::update::startup() {
+        return;
+    }
     crate::locale::init();
     if let Err(e) = run() {
         eprintln!("{e}");
