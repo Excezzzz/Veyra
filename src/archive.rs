@@ -227,6 +227,31 @@ fn text_page(buf: &[u8], continued: bool, step: usize) -> &[u8] {
     &buf[start..boundary(step.min(buf.len()))]
 }
 impl Session {
+    #[allow(dead_code)]
+    pub(crate) fn live(name: &str, bytes: &[u8]) -> io::Result<Self> {
+        let len = bytes.len() as u64;
+        if len > space()? {
+            return Err(io::Error::other("memory"));
+        }
+        let mut data = tempfile::tempfile_in("/dev/shm")?;
+        data.write_all(bytes)?;
+        Ok(Self {
+            stamp: stamp(&data.metadata()?),
+            data,
+            info: CopyInfo {
+                host: String::new(),
+                date: String::new(),
+                bytes: len,
+                modified: 0,
+            },
+            files: vec![Entry {
+                name: name.to_owned(),
+                bytes: len,
+                start: 0,
+            }],
+        })
+    }
+
     /// Compare entries in index order on the archive worker. Never materialize
     /// either entire file or store fingerprints of sensitive contents.
     pub fn changes_since(&self, older: &Session) -> io::Result<Vec<bool>> {

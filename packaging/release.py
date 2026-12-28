@@ -25,7 +25,7 @@ SOURCE = ASSETS + (
     "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs",
     "packaging/release-wsl.rs", "Cargo.lock", "Cargo.toml", "build.sh", "packaging/release.py",
     "src/archive.rs", "src/bin/statusnik-sync.rs", "src/catalog.rs",
-    "src/document.rs", "src/media.rs", "src/tray.rs", "src/places.rs", "src/recovery.rs", "src/explorer.rs", "src/desktop.rs", "src/main.rs", "src/nodes.rs", "src/sync.rs", "src/setup.rs", "src/schedule.rs",
+    "src/live.rs", "src/document.rs", "src/media.rs", "src/tray.rs", "src/places.rs", "src/recovery.rs", "src/explorer.rs", "src/desktop.rs", "src/main.rs", "src/nodes.rs", "src/sync.rs", "src/setup.rs", "src/schedule.rs",
     "worker/Cargo.lock", "worker/Cargo.toml", "worker/build.sh",
     "worker/src/filter.rs", "worker/src/main.rs", "worker/src/onboard.rs", "worker/src/presets.rs", "worker/src/remote.rs",
     "worker/src/restore.rs", "worker/src/transport.rs",

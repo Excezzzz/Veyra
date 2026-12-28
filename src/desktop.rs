@@ -3,6 +3,8 @@ use super::*;
 mod document;
 #[path = "explorer.rs"]
 mod explorer;
+#[path = "live.rs"]
+mod live;
 #[path = "places.rs"]
 mod places;
 #[path = "recovery.rs"]
@@ -135,6 +137,7 @@ struct Data {
 }
 #[derive(Default)]
 struct Motion {
+    rail: Option<(std::time::Instant, f32)>,
     tab: Option<(std::time::Instant, [f32; 3])>,
     rows: Option<std::time::Instant>,
     folds: BTreeMap<usize, Fold>,
@@ -162,12 +165,26 @@ fn ease(t: f32) -> f32 {
 fn wave(elapsed: f32, index: usize, count: usize, spread: f32, duration: f32) -> f32 {
     ease((elapsed - spread * index as f32 / count.saturating_sub(1).max(1) as f32) / duration)
 }
+fn rail_index(page: Page) -> Option<f32> {
+    match page {
+        Home => Some(0.),
+        History => Some(1.),
+        Activity => Some(2.),
+        Keys => Some(3.),
+        _ => None,
+    }
+}
 fn row_fade(ms: f32, index: usize, count: usize) -> f32 {
     let spread = (count.saturating_sub(1) as f32 * 22.).min(120.);
-    0.32 + 0.68 * wave(ms, index, count, spread, 170.)
+    let delay = spread * index as f32 / count.saturating_sub(1).max(1) as f32;
+    let t = ((ms - delay) / 170.).clamp(0., 1.);
+    0.48 + 0.52 * t * t * (3. - 2. * t)
 }
 fn grid_fade(ms: f32, week: usize, day: usize, weeks: usize) -> f32 {
-    wave(ms, week * 2 + day, weeks * 2 + 5, 260., 170.)
+    // A soft wave fans out from the middle row without moving click targets.
+    let phase = week as f32 / weeks.saturating_sub(1).max(1) as f32;
+    let delay = phase * 210. + day.abs_diff(3) as f32 * 16.;
+    ((ms - delay) / 170.).clamp(0., 1.)
 }
 fn mix(light: u32, dark: u32, t: f32) -> u32 {
     if t <= 0. {
@@ -223,7 +240,14 @@ impl Motion {
         {
             self.tab = None;
         }
-        let mut active = !self.folds.is_empty() || self.tab.is_some();
+        if !enabled
+            || self
+                .rail
+                .is_some_and(|(t, _)| t.elapsed() >= prefs.duration(205))
+        {
+            self.rail = None
+        }
+        let mut active = !self.folds.is_empty() || self.tab.is_some() || self.rail.is_some();
         for (start, ms) in [
             (&mut self.rows, 290),
             (&mut self.totals, 400),
@@ -502,6 +526,10 @@ impl Desk {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs = Prefs::load();
         cx.observe_window_activation(w, |s, w, cx| {
+            if !w.is_window_active() && s.setup.file.is_some() {
+                s.close_live();
+                cx.notify()
+            }
             if !w.is_window_active() && s.selected.is_some() {
                 s.hide_preview(w, cx);
                 cx.notify();
@@ -1179,6 +1207,7 @@ impl Desk {
             name,
             "overview" | "copies" | "keys" | "activity" | "preferences" | "rail-node"
         );
+        let sliding = matches!(name, "overview" | "copies" | "activity" | "keys");
         let primary = matches!(
             name,
             "add-node"
@@ -1226,6 +1255,8 @@ impl Desk {
             archive::HOSTS[*i as usize].to_owned()
         } else if let gpui::ElementId::Name(name) = &id {
             match name.as_ref() {
+                "live-previous" => self.tr("Previous file", "Предыдущий файл"),
+                "live-next" => self.tr("Next file", "Следующий файл"),
                 "overview" => self.tr("Overview", "Обзор"),
                 "copies" => self.tr("Snapshots", "Снимки"),
                 "keys" => self.tr("Keys", "Ключи"),
@@ -1287,10 +1318,11 @@ impl Desk {
                 b.border_1().border_color(rgb(self.line()))
             })
             .when(active && !selected_source && !primary, |b| {
-                b.border_1()
-                    .border_color(rgb(self.selection_color()))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(self.fg()))
+                b.when(!sliding, |b| {
+                    b.border_1().border_color(rgb(self.selection_color()))
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(self.fg()))
             })
             .when(selected_source, |b| {
                 b.bg(gpui::rgba(0)).text_color(rgb(self.selection_color()))
@@ -1386,6 +1418,9 @@ impl Desk {
         if self.busy {
             return;
         }
+        if self.page == SetupPage {
+            self.close_live()
+        }
         if self.page == Files && p != Files && self.selected.is_some() {
             self.hide_preview(w, cx);
         }
@@ -1417,6 +1452,12 @@ impl Desk {
             if matches!(p, History | Settings | Activity | Files | Restore) {
                 self.motion.rows = self.motion.totals;
             }
+        }
+        if p != self.page {
+            self.motion.rail = self
+                .rail_position()
+                .filter(|_| self.prefs.motion && rail_index(p).is_some())
+                .map(|y| (std::time::Instant::now(), y));
         }
         self.page = p;
         let hint = if p == Files {
@@ -1495,6 +1536,12 @@ impl Desk {
         if self.editing_path {
             w.blur(cx);
             self.editing_path = false;
+            cx.notify();
+            return;
+        }
+        if self.page == SetupPage && self.setup.file.is_some() {
+            self.close_live();
+            self.message.clear();
             cx.notify();
             return;
         }
@@ -1685,6 +1732,13 @@ impl Desk {
             },
         )
     }
+    fn rail_position(&self) -> Option<f32> {
+        let target = rail_index(self.page)?;
+        Some(self.motion.rail.map_or(target, |(start, from)| {
+            let t = (start.elapsed().as_secs_f32() * self.prefs.speed() / 0.205).min(1.);
+            from + (target - from) * t * t * (3. - 2. * t)
+        }))
+    }
     fn rail_width(&self) -> f32 {
         let target = if self.prefs.folded { 3.25 } else { 11.25 };
         if let Some((started, from)) = self.rail_motion {
@@ -1735,6 +1789,20 @@ impl Desk {
                         cx.notify()
                     })),
             );
+        let mut menu = col().relative().flex_shrink_0().gap_1();
+        if let Some(y) = self.rail_position() {
+            menu = menu.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(rems(y * 2.5))
+                    .w_full()
+                    .h(rems(2.25))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(self.selection_color())),
+            );
+        }
         for (id, p, i, l) in [
             (
                 "overview",
@@ -1754,7 +1822,7 @@ impl Desk {
             if archive::HOSTS.is_empty() && p != Home {
                 continue;
             }
-            rail = rail.child(self.btn(
+            menu = menu.child(self.btn(
                 id,
                 if folded { "" } else { l },
                 i,
@@ -1768,6 +1836,7 @@ impl Desk {
                 },
             ))
         }
+        rail = rail.child(menu);
         if !archive::HOSTS.is_empty() {
             rail = rail.child(
                 row()
@@ -2341,7 +2410,13 @@ impl Desk {
                     .rounded(px(2.));
                 line = line.child(cell.when(date <= now, |b| {
                     let progress = elapsed.map_or(1., |ms| grid_fade(ms, week, day, weeks));
-                    let cell = b.bg(rgb(colors[level])).opacity(0.22 + 0.78 * progress);
+                    let pulse = 4. * progress * (1. - progress);
+                    let color = mix(
+                        colors[level],
+                        self.fg(),
+                        pulse * if level == 0 { 0.085 } else { 0.17 },
+                    );
+                    let cell = b.bg(rgb(color)).opacity(0.52 + 0.48 * ease(progress));
                     cell.when(date == now, |b| b.border_1().border_color(rgb(self.fg())))
                         .tooltip(move |w, cx| {
                             gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx)
@@ -5435,6 +5510,7 @@ impl Render for Desk {
             SetupPage if self.setup.target.is_none() => {
                 self.tr("Connect server", "Подключить сервер")
             }
+            SetupPage if self.setup.file.is_some() => self.tr("Server file", "Файл на сервере"),
             SetupPage => self.tr("Backup sources", "Источники копии"),
             Settings => self.tr("Settings", "Настройки"),
             Files => self
@@ -5517,7 +5593,9 @@ impl Render for Desk {
             ));
         }
         if self.busy {
-            bar = bar.child(self.muted(self.tr("Working…", "Выполняется…")))
+            if self.page != SetupPage || (!self.setup.pending && self.setup.file.is_none()) {
+                bar = bar.child(self.muted(self.tr("Working…", "Выполняется…")))
+            }
         } else if self.page == Files
             && self.recovery.is_none()
             && self.active.as_ref().is_some_and(|c| {

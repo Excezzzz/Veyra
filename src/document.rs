@@ -51,8 +51,16 @@ impl Desk {
                     d.loading = true;
                     let (epoch, index) = (d.epoch, d.index);
                     let vault = s.vault.clone();
+                    let live = s.setup.live.clone();
                     cx.spawn(async move |this, cx| {
-                        let page = file(vault, index, false, Some(n as u32), None, true).await;
+                        let page = if let Some(session) = live {
+                            worker(move || {
+                                media::preview(&session, &session.files[0], n as u32, true)
+                            })
+                            .await
+                        } else {
+                            file(vault, index, false, Some(n as u32), None, true).await
+                        };
                         let _ = this.update(cx, |s, cx| {
                             let Some(doc) = s
                                 .document

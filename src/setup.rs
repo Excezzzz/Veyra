@@ -35,6 +35,10 @@ struct Item {
 }
 
 pub(super) struct Setup {
+    pub(super) file: Option<String>,
+    pub(super) live: Option<Arc<Session>>,
+    pub(super) pending: bool,
+    position: usize,
     trail: places::Trail,
     native: bool,
     extra: Vec<(Entity<InputState>, Entity<InputState>)>,
@@ -70,7 +74,9 @@ pub(super) fn display_path(p: &str) -> String {
 }
 impl Setup {
     pub(super) fn back_hint(&self, desk: &Desk) -> &'static str {
-        if self.review && !self.saved {
+        if self.file.is_some() {
+            desk.tr("Back to folder", "К папке")
+        } else if self.review && !self.saved {
             desk.tr("Edit selection", "Изменить выбор")
         } else if !self.saved && self.target.as_ref().is_some_and(|t| !t.editing) {
             desk.tr("Connection settings", "Параметры подключения")
@@ -119,6 +125,12 @@ impl Setup {
                     let t = s.setup.target.clone().unwrap();
                     s.setup.filter.update(cx, |v, cx| v.set_value("", w, cx));
                     s.browse_server(t, path, cx)
+                } else {
+                    let path = Path::new(&s.setup.path)
+                        .join(&e.name)
+                        .to_string_lossy()
+                        .into_owned();
+                    s.open_live(path, false, cx)
                 }
             }
             if matches!(event, InputEvent::Change) {
@@ -128,6 +140,10 @@ impl Setup {
         })
         .detach();
         Self {
+            file: None,
+            live: None,
+            pending: false,
+            position: 0,
             trail: Default::default(),
             filter,
             masks,
@@ -155,7 +171,7 @@ impl Setup {
         }
     }
     pub(super) fn browsing(&self) -> bool {
-        self.target.is_some() && !self.saved && !self.review
+        self.file.is_none() && !self.pending && self.target.is_some() && !self.saved && !self.review
     }
     pub(super) fn address(&self) -> String {
         display_path(&self.path)
@@ -250,6 +266,10 @@ impl Desk {
         step: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        if target.editing && self.setup.target.is_none() {
+            self.setup.target = Some(target.clone());
+            self.setup.pending = true;
+        }
         let t = target.clone();
         let rel = path;
         self.job(
@@ -291,7 +311,7 @@ impl Desk {
                 s.editing_path = false;
                 s.setup.only_selected = false;
                 s.setup.located = located;
-                if s.setup.target.is_some() {
+                if !s.setup.pending && s.setup.target.is_some() {
                     s.remember(&target.alias, true, s.setup.path.clone());
                 }
                 if s.setup.target.is_none() {
@@ -302,6 +322,7 @@ impl Desk {
                 } else {
                     s.setup.trail.visit(&path)
                 }
+                s.setup.pending = false;
                 s.setup.target = Some(target);
                 s.setup.path = path;
                 s.setup.entries = entries;
@@ -432,8 +453,218 @@ impl Desk {
         )
     }
 
+    pub(super) fn close_live(&mut self) {
+        if self.setup.file.take().is_none() {
+            return;
+        }
+        self.setup.live = None;
+        self.epoch += 1;
+        self.revealed = false;
+        self.protected = false;
+        self.document = None;
+        self.picture = None;
+        self.preview = Value::Null;
+        self.zoom = false;
+    }
+    fn open_live(&mut self, path: String, reveal: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(t) = self.setup.target.clone() else {
+            return;
+        };
+        let Some(position) = self.setup.visible.iter().position(|&i| {
+            let e = &self.setup.entries[i];
+            !e.dir && Path::new(&self.setup.path).join(&e.name) == Path::new(&path)
+        }) else {
+            return;
+        };
+        self.close_live();
+        self.message.clear();
+        self.setup.position = position;
+        self.setup.located = self
+            .setup
+            .entries
+            .get(self.setup.visible[position])
+            .map(|e| e.name.clone());
+        let epoch = self.epoch;
+        self.setup.file = Some(path.clone());
+        self.protected = !reveal && (!self.prefs.auto_preview || requires_reveal(&path));
+        self.revealed = reveal;
+        self.preview = Value::Null;
+        if self.protected {
+            cx.notify();
+            return;
+        }
+        let enabled = self.prefs.media_enabled;
+        self.job(
+            cx,
+            worker(move || {
+                let session = live::fetch(&t.alias, &t.addr, t.direct, &path)?;
+                let view = media::preview(&session, &session.files[0], 0, enabled)?;
+                Ok((session, view))
+            }),
+            move |s, (session, (v, pic)), _| {
+                if s.epoch != epoch || s.setup.file.is_none() {
+                    return;
+                }
+                s.epoch += 1;
+                if !reveal
+                    && (v["kind"] == "SQLite"
+                        || v["sensitive"] == true
+                        || sensitive_text(v["text"].as_str().unwrap_or_default()))
+                {
+                    s.protected = true;
+                    return;
+                }
+                s.setup.live = Some(session);
+                s.document = document::Document::new(0, s.epoch, &v);
+                s.preview = v;
+                s.picture = pic;
+            },
+        );
+    }
+    fn neighbor(&self, forward: bool) -> Option<String> {
+        let form = &self.setup;
+        let mut files = form
+            .visible
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| !form.entries[**i].dir);
+        let (_, i) = if forward {
+            files.find(|(pos, _)| *pos > form.position)
+        } else {
+            files.rfind(|(pos, _)| *pos < form.position)
+        }?;
+        Some(
+            Path::new(&form.path)
+                .join(&form.entries[*i].name)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    fn live_view(&self, path: &str, cx: &Context<Self>) -> AnyElement {
+        let selected = path.to_owned();
+        let kind = self.preview["kind"].as_str().unwrap_or_default();
+        let mut panel = col()
+            .flex_1()
+            .gap_3()
+            .child(
+                row()
+                    .child(Icon::new(I::File))
+                    .child(div().flex_1().truncate().child(display_path(path)))
+                    .when_some(self.setup.live.as_ref(), |b, f| {
+                        b.child(self.muted(format!("{} · {}", kind, bytes(f.files[0].bytes))))
+                    })
+                    .when(!self.busy, |b| {
+                        b.when_some(self.neighbor(false), |b, p| {
+                            b.child(self.btn(
+                                "live-previous",
+                                "",
+                                I::ChevronLeft,
+                                false,
+                                cx,
+                                move |s, _, cx| s.open_live(p.clone(), false, cx),
+                            ))
+                        })
+                        .when_some(self.neighbor(true), |b, p| {
+                            b.child(self.btn(
+                                "live-next",
+                                "",
+                                I::ChevronRight,
+                                false,
+                                cx,
+                                move |s, _, cx| s.open_live(p.clone(), false, cx),
+                            ))
+                        })
+                    })
+                    .when(!self.busy && !self.protected, |b| {
+                        b.child(self.btn(
+                            "reload-live",
+                            self.tr("Refresh", "Обновить"),
+                            I::RefreshCw,
+                            false,
+                            cx,
+                            move |s, _, cx| s.open_live(selected.clone(), false, cx),
+                        ))
+                    }),
+            )
+            .child(div().h(px(1.)).bg(rgb(self.line())));
+        let path = path.to_owned();
+        if self.protected {
+            panel = panel
+                .child(self.muted(self.tr(
+                    "This file may contain secrets.",
+                    "Файл может содержать секретные данные.",
+                )))
+                .child(row().child(self.btn(
+                    "reveal-live",
+                    self.tr("Show contents", "Показать содержимое"),
+                    I::Eye,
+                    false,
+                    cx,
+                    move |s, _, cx| s.open_live(path.clone(), true, cx),
+                )));
+        } else if self.document.is_some() {
+            panel = panel.child(self.document_view(cx))
+        } else if let Some(pic) = &self.picture {
+            panel = panel.child(
+                gpui::img(pic.clone())
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+        } else if self.preview.is_null() || kind == "Binary" {
+            panel = panel.child(self.muted(if self.busy {
+                self.tr("Reading file…", "Чтение файла…")
+            } else {
+                self.tr("Preview unavailable", "Предпросмотр недоступен")
+            }))
+        } else {
+            panel = panel.child(
+                div()
+                    .id(("live-text", self.epoch))
+                    .flex_1()
+                    .overflow_scroll()
+                    .child(
+                        div()
+                            .font_family("Noto Sans Mono")
+                            .text_size(rems(0.85))
+                            .child(self.preview["text"].as_str().unwrap_or_default().to_owned()),
+                    ),
+            )
+        }
+        self.enter(panel, ("live-preview", self.epoch))
+    }
     pub(super) fn setup_page(&self, cx: &Context<Self>) -> AnyElement {
         let form = &self.setup;
+        if let Some(path) = &form.file {
+            return self.live_view(path, cx);
+        }
+        if form.pending
+            && let Some(t) = form.target.clone()
+        {
+            return col()
+                .gap_3()
+                .child(row().child(Icon::new(I::Folder)).child(t.alias.clone()))
+                .child(if self.busy {
+                    self.muted(self.tr("Loading folder…", "Загружаю папку…"))
+                        .into_any_element()
+                } else {
+                    row()
+                        .child(self.btn(
+                            "retry-list",
+                            self.tr("Retry", "Повторить"),
+                            I::RefreshCw,
+                            false,
+                            cx,
+                            move |s, _, cx| s.browse_server(t.clone(), String::new(), cx),
+                        ))
+                        .into_any_element()
+                })
+                .into_any_element();
+        }
         let mut body = self
             .card()
             .bg(gpui::rgba(0))
@@ -929,7 +1160,7 @@ impl Desk {
                                                     .h_full()
                                                     .px_2()
                                                     .rounded_md()
-                                                    .when(!covered || dir, |r| r.cursor_pointer())
+                                                    .cursor_pointer()
                                                     .child(
                                                         Icon::new(if dir {
                                                             I::Folder
@@ -980,19 +1211,8 @@ impl Desk {
                                                                     });
                                                                 s.browse_server(t, path.clone(), cx)
                                                             }
-                                                        } else if !covered
-                                                            && !matches!(
-                                                                path.as_str(),
-                                                                ".config"
-                                                                    | ".local"
-                                                                    | "/.config"
-                                                                    | "/.local"
-                                                            )
-                                                        {
-                                                            s.setup.toggle(path.clone());
-                                                            if s.setup.only_selected {
-                                                                s.setup.refilter(cx);
-                                                            }
+                                                        } else {
+                                                            s.open_live(path.clone(), false, cx)
                                                         }
                                                         cx.notify()
                                                     }))
