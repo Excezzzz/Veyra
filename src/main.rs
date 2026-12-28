@@ -242,3 +242,48 @@ fn main() {
     }
     desktop::run();
 }
+
+// Compare public recipients only. Neither identity path is passed in argv.
+fn compare_identity(path: &Path) -> Result<bool> {
+    use std::{
+        fs::File,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+        process::Stdio,
+    };
+    let home = archive::home();
+    let read = |path: &Path| -> Result<_> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|_| "Cannot open identity")?;
+        let m = file.metadata().map_err(|_| "Invalid identity")?;
+        if !m.is_file() || m.len() > 8192 {
+            return Err("Expected a small regular identity file".into());
+        }
+        let result = Command::new(home.join(".local/bin/age-keygen"))
+            .arg("-y")
+            .stdin(file)
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "age-keygen unavailable")?;
+        if !result.status.success()
+            || !result.stdout.starts_with(b"age1")
+            || result
+                .stdout
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .count()
+                != 1
+        {
+            return Err("Expected one age identity".into());
+        }
+        Ok((m.dev(), m.ino(), result.stdout))
+    };
+    let a = read(&home.join(".config/statusnik-backup/identity"))?;
+    let b = read(path)?;
+    if (a.0, a.1) == (b.0, b.1) {
+        return Err("Choose a separate copy / Выберите отдельную копию".into());
+    }
+    Ok(a.2 == b.2)
+}

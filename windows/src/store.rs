@@ -95,3 +95,20 @@ pub fn scan(path: &Path, key: &Identity, export: Option<(&str, &Path)>) -> Resul
 fn compatible_key() -> Identity {
     Identity::generate()
 }
+
+pub fn fingerprint(key: &Identity) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(key.to_public().to_string().as_bytes())
+    )[..16]
+        .to_owned()
+}
+
+pub fn compare(a: &Path, b: &Path) -> Result<bool> {
+    ensure!(
+        a.canonicalize()? != b.canonicalize()?,
+        "Choose a separate identity copy"
+    );
+    Ok(identity(a)?.to_public().to_string() == identity(b)?.to_public().to_string())
+}

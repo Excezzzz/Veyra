@@ -138,6 +138,7 @@ struct Data {
 #[derive(Default)]
 struct Motion {
     rail: Option<(std::time::Instant, f32)>,
+    chart_selector: [Option<(std::time::Instant, f32)>; 2],
     tab: Option<(std::time::Instant, [f32; 3])>,
     rows: Option<std::time::Instant>,
     folds: BTreeMap<usize, Fold>,
@@ -248,6 +249,12 @@ impl Motion {
             self.rail = None
         }
         let mut active = !self.folds.is_empty() || self.tab.is_some() || self.rail.is_some();
+        for entry in &mut self.chart_selector {
+            if !enabled || !home || entry.is_some_and(|(t, _)| t.elapsed() >= prefs.duration(190)) {
+                *entry = None
+            }
+            active |= entry.is_some();
+        }
         for (start, ms) in [
             (&mut self.rows, 290),
             (&mut self.totals, 400),
@@ -339,6 +346,7 @@ struct Desk {
     message: String,
     toast: Option<(String, usize)>,
     toast_id: usize,
+    checking: Option<(String, String, usize, usize)>,
     verified_copies: HashMap<String, (String, i64, bool)>,
     service: String,
     restore_result: Option<String>,
@@ -675,6 +683,7 @@ impl Desk {
             message: String::new(),
             toast: None,
             toast_id: 0,
+            checking: None,
             verified_copies: HashMap::new(),
             service: String::new(),
             restore_result: None,
@@ -1349,7 +1358,18 @@ impl Desk {
                     gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                 })
             })
-            .when(!text.is_empty(), |b| b.child(text))
+            .when(!text.is_empty(), |b| {
+                if nav {
+                    b.child(
+                        div()
+                            .flex_shrink_0()
+                            .opacity(((self.rail_width() - 4.) / 6.).clamp(0., 1.))
+                            .child(text),
+                    )
+                } else {
+                    b.child(text)
+                }
+            })
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
                 if !s.busy && !disabled {
@@ -1449,7 +1469,7 @@ impl Desk {
         }
         if self.page != p && p != Home {
             self.motion.totals = Some(std::time::Instant::now());
-            if matches!(p, History | Settings | Activity | Files | Restore) {
+            if matches!(p, History | Settings | Activity | Files | Restore | Keys) {
                 self.motion.rows = self.motion.totals;
             }
         }
@@ -1739,11 +1759,18 @@ impl Desk {
             from + (target - from) * t * t * (3. - 2. * t)
         }))
     }
+    fn layout_rail(&self) -> f32 {
+        if self.prefs.folded && self.rail_motion.is_none() {
+            3.25
+        } else {
+            11.25
+        }
+    }
     fn rail_width(&self) -> f32 {
         let target = if self.prefs.folded { 3.25 } else { 11.25 };
         if let Some((started, from)) = self.rail_motion {
-            let t = (started.elapsed().as_secs_f32() * self.prefs.speed() / 0.16).min(1.);
-            return target + (from - target) * (1. - t).powi(3);
+            let t = (started.elapsed().as_secs_f32() * self.prefs.speed() / 0.215).min(1.);
+            return from + (target - from) * t * t * (3. - 2. * t);
         }
         target
     }
@@ -1755,10 +1782,11 @@ impl Desk {
         self.prefs.folded ^= true;
     }
     fn sidebar(&self, cx: &Context<Self>) -> AnyElement {
-        let folded = self.prefs.folded || self.rail_width() < 10.9;
+        let folded = self.prefs.folded && self.rail_motion.is_none();
+        let fade = ((self.rail_width() - 4.) / 6.).clamp(0., 1.);
         const LOGO:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M14 27H39L64 81L89 27H114L77 104H51Z"/></svg>"#;
         let mut rail = col()
-            .w(rems(self.rail_width()))
+            .w(rems(self.rail_width())).overflow_x_hidden()
             .flex_shrink_0()
             .h_full()
             .border_r_1()
@@ -1768,7 +1796,7 @@ impl Desk {
             .gap_1()
             .child(
                 row()
-                    .id("brand")
+                    .id("brand").overflow_hidden()
                     .cursor_pointer()
                     .h(rems(2.))
                     .mb_4()
@@ -1779,9 +1807,9 @@ impl Desk {
                         .child(gpui::svg().data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M47 27H81L64 64Z"/></svg>"#).absolute().top_0().left_0().size_full().text_color(rgb(self.tone(0x999999,0x505050))))
                     )
                     .when(!folded, |b| {
-                        b.child(col().child(div().font_weight(FontWeight::MEDIUM).child("Veyra")).child(div().text_size(rems(0.65)).text_color(rgb(self.dim())).child("by maltronic.dev")))
+                        b.child(col().opacity(fade).flex_shrink_0().child(div().font_weight(FontWeight::MEDIUM).child("Veyra")).child(div().text_size(rems(0.65)).text_color(rgb(self.dim())).child("by maltronic.dev")))
                             .child(div().flex_1())
-                            .child(Icon::new(I::PanelLeft))
+                            .child(div().opacity(fade).child(Icon::new(I::PanelLeft)))
                     })
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.toggle_rail();
@@ -1847,7 +1875,11 @@ impl Desk {
                         r.child(div().flex_1().h(px(1.)).bg(rgb(self.line())))
                     })
                     .when(!folded, |r| {
-                        r.child(self.muted(self.tr("Servers", "Серверы")))
+                        r.overflow_hidden().child(
+                            self.muted(self.tr("Servers", "Серверы"))
+                                .opacity(fade)
+                                .whitespace_nowrap(),
+                        )
                     }),
             );
         }
@@ -1928,6 +1960,7 @@ impl Desk {
                             col()
                                 .flex_1()
                                 .gap_0()
+                                .opacity(fade)
                                 .child(div().truncate().text_size(rems(0.80)).child(label))
                                 .child(self.muted(detail).truncate().text_size(rems(0.70))),
                         )
@@ -1939,6 +1972,21 @@ impl Desk {
             .id("rail")
             .overflow_y_scroll()
             .into_any_element()
+    }
+    fn selector_position(&self, group: usize) -> f32 {
+        let target = if group == 0 {
+            u8::from(self.prefs.show_totals) as f32
+        } else {
+            match self.prefs.period {
+                14 => 1.,
+                30 => 2.,
+                _ => 0.,
+            }
+        };
+        self.motion.chart_selector[group].map_or(target, |(start, from)| {
+            let t = (start.elapsed().as_secs_f32() * self.prefs.speed() / 0.19).min(1.);
+            from + (target - from) * t * t * (3. - 2. * t)
+        })
     }
     fn chart(&self, cx: &Context<Self>) -> Div {
         let count = self.prefs.period.clamp(7, 30);
@@ -1994,20 +2042,34 @@ impl Desk {
             "Sum of absolute size differences per server since the previous day",
             "Сумма изменений размера по модулю за сутки по каждому серверу",
         );
+        let track = |group, width: f32| {
+            row().gap_0().relative().flex_shrink_0().child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(rems(width * self.selector_position(group)))
+                    .w(rems(width))
+                    .h_full()
+                    .rounded_md()
+                    .bg(rgb(self.hot())),
+            )
+        };
+        let mut modes = track(0, 6.65);
+        let mut periods = track(1, 2.4);
         for (id, label, on) in [
             ("changes-chart", self.tr("Size changes", "Изменения"), false),
             ("total-chart", self.tr("Total size", "Объём"), true),
         ] {
-            header = header.child(
+            modes = modes.child(
                 div()
+                    .w(rems(6.65))
+                    .text_center()
                     .id(id)
-                    .px_2()
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
                     .text_size(rems(0.78))
                     .text_color(rgb(if totals == on { self.fg() } else { self.dim() }))
-                    .when(totals == on, |b| b.bg(rgb(self.hot())))
                     .when(!on, |b| {
                         b.tooltip(move |w, cx| {
                             gpui_component::tooltip::Tooltip::new(explanation).build(w, cx)
@@ -2016,6 +2078,10 @@ impl Desk {
                     .child(label)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if s.prefs.show_totals != on {
+                            s.motion.chart_selector[0] = s
+                                .prefs
+                                .motion
+                                .then(|| (std::time::Instant::now(), s.selector_position(0)));
                             s.motion.chart = Some(std::time::Instant::now())
                         }
                         s.prefs.show_totals = on;
@@ -2025,21 +2091,25 @@ impl Desk {
                     })),
             );
         }
-        header = header.child(div().flex_1());
+        header = header.child(modes).child(div().flex_1());
         for (id, n) in [("week", 7), ("two", 14), ("month", 30)] {
-            header = header.child(
+            periods = periods.child(
                 div()
+                    .w(rems(2.4))
+                    .text_center()
                     .id(id)
-                    .px_2()
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
                     .text_size(rems(0.74))
                     .text_color(rgb(if count == n { self.fg() } else { self.dim() }))
                     .child(format!("{n}{}", self.tr("d", "д")))
-                    .when(count == n, |b| b.bg(rgb(self.hot())))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if s.prefs.period != n {
+                            s.motion.chart_selector[1] = s
+                                .prefs
+                                .motion
+                                .then(|| (std::time::Instant::now(), s.selector_position(1)));
                             s.motion.chart = Some(std::time::Instant::now())
                         }
                         s.prefs.period = n;
@@ -2049,6 +2119,7 @@ impl Desk {
                     })),
             );
         }
+        header = header.child(periods);
         let caption = row()
             .flex_wrap()
             .child(
@@ -2560,7 +2631,7 @@ impl Desk {
     }
     fn home(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
         let width =
-            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.rail_width() - 2.5;
+            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.layout_rail() - 2.5;
         let narrow = width < 76.;
         let room = if narrow {
             width
@@ -2635,7 +2706,7 @@ impl Desk {
             );
         }
         let roomy =
-            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.rail_width() > 53.;
+            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.layout_rail() > 53.;
         let mut table = col().flex_shrink_0();
         let mut rows = Vec::new();
         let day = today();
@@ -3273,7 +3344,7 @@ impl Desk {
         let mut strip = row().gap_2().flex_shrink_0().mb_2();
 
         let width =
-            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.rail_width();
+            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.layout_rail();
         let slots = if width < 43. {
             4
         } else if width < 56. {
@@ -3486,19 +3557,18 @@ impl Desk {
                                             })
                                             .child(div().w(rems(7.5)).child(s.btn(
                                                 ("check", i),
-                                                s.tr("Verify", "Проверить"),
+                                                if s.checking.as_ref().is_some_and(
+                                                    |(h, d, _, _)| *h == c.host && *d == c.date,
+                                                ) {
+                                                    s.tr("Checking…", "Проверка…")
+                                                } else {
+                                                    s.tr("Verify", "Проверить")
+                                                },
                                                 I::CircleCheck,
                                                 false,
                                                 cx,
                                                 move |s, _, cx| {
-                                                    s.job(
-                                                        cx,
-                                                        inspect_copy(
-                                                            check.host.clone(),
-                                                            check.date.clone(),
-                                                        ),
-                                                        report,
-                                                    )
+                                                    s.check_copies(vec![check.clone()], cx)
                                                 },
                                             )));
                                         item.opacity(s.row_opacity(position, count))
@@ -3515,8 +3585,9 @@ impl Desk {
             .into_any_element()
     }
     fn files_page(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
-        let available =
-            f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.rail_width() - 1.44;
+        let available = f32::from(w.viewport_size().width) / f32::from(w.rem_size())
+            - self.layout_rail()
+            - 1.44;
         let narrow = available < 49.;
         let tiny = available < 33.;
         if self.active.is_none() {
@@ -4940,7 +5011,7 @@ impl Desk {
                     )),
             )
             .child(self.schedule_rows(
-                f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.rail_width(),
+                f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.layout_rail(),
                 cx,
             ));
         let content = match self.settings_section {
@@ -4964,32 +5035,50 @@ impl Desk {
             .into_any_element()
     }
     fn verify_latest(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let queue: Vec<_> = archive::HOSTS
+        let queue = archive::HOSTS
             .iter()
             .filter_map(|&host| self.data.copies.iter().find(|c| c.host == host).cloned())
             .collect();
-        if queue.is_empty() {
+        self.check_copies(queue, cx)
+    }
+    fn check_copies(&mut self, queue: Vec<CopyInfo>, cx: &mut Context<Self>) {
+        if self.busy || queue.is_empty() {
             return;
         }
         self.busy = true;
-        self.verified_copies.clear();
+        self.message.clear();
+        let total = queue.len();
+        for c in &queue {
+            if self
+                .verified_copies
+                .get(&c.host)
+                .is_some_and(|(date, _, _)| date == &c.date)
+            {
+                self.verified_copies.remove(&c.host);
+            }
+        }
         cx.spawn(async move |this, cx| {
             let mut failed = Vec::new();
-            for copy in queue {
-                let ok = inspect_copy(copy.host.clone(), copy.date.clone())
-                    .await
-                    .is_ok();
+            for (i, c) in queue.into_iter().enumerate() {
                 if this
                     .update(cx, |s, cx| {
-                        if !ok {
-                            failed.push(copy.host.clone());
+                        s.checking = Some((c.host.clone(), c.date.clone(), i + 1, total));
+                        cx.notify()
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let ok = inspect_copy(c.host.clone(), c.date.clone()).await.is_ok();
+                if !ok {
+                    failed.push(c.host.clone())
+                }
+                if this
+                    .update(cx, |s, cx| {
+                        if s.data.copies.iter().find(|v| v.host == c.host) == Some(&c) {
+                            s.verified_copies.insert(c.host, (c.date, c.modified, ok));
                         }
-                        s.verified_copies
-                            .insert(copy.host, (copy.date, copy.modified, ok));
-                        cx.notify();
+                        cx.notify()
                     })
                     .is_err()
                 {
@@ -4998,20 +5087,20 @@ impl Desk {
             }
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                s.checking = None;
                 s.message = if failed.is_empty() {
-                    s.tr(
-                        "Latest available snapshots verified",
-                        "Последние доступные снимки проверены",
+                    format!(
+                        "{} · {total}",
+                        s.tr("Verified snapshots", "Проверено снимков")
                     )
-                    .into()
                 } else {
                     format!(
                         "{} · {}",
-                        s.tr("Check failed", "Ошибка проверки"),
+                        s.tr("Could not verify", "Не прошли проверку"),
                         failed.join(", ")
                     )
                 };
-                cx.notify();
+                cx.notify()
             });
         })
         .detach()
@@ -5316,14 +5405,63 @@ impl Desk {
                         },
                     ))
             } else {
-                card = card.child(row().child(self.btn(
-                    "begin",
-                    self.tr("Rotate key…", "Сменить ключ…"),
-                    I::Server,
-                    false,
-                    cx,
-                    |s, w, cx| s.push(Rotate, w, cx),
-                )))
+                card = card.child(
+                    row()
+                        .flex_wrap()
+                        .child(self.btn(
+                            "key-copy",
+                            self.tr("Copy fingerprint", "Копировать отпечаток"),
+                            I::Copy,
+                            false,
+                            cx,
+                            |s, _, cx| {
+                                if let Some(fp) = s.data.info["key"].as_str() {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        fp.to_owned(),
+                                    ));
+                                    s.message =
+                                        s.tr("Fingerprint copied", "Отпечаток скопирован").into();
+                                }
+                            },
+                        ))
+                        .child(self.btn(
+                            "key-compare",
+                            self.tr("Check offline copy…", "Сверить копию ключа…"),
+                            I::ShieldCheck,
+                            false,
+                            cx,
+                            |s, _, cx| {
+                                s.job(
+                                    cx,
+                                    worker(|| {
+                                        rfd::FileDialog::new()
+                                            .pick_file()
+                                            .map(|p| compare_identity(&p))
+                                            .transpose()
+                                    }),
+                                    |s, v, _| {
+                                        if let Some(ok) = v {
+                                            s.message = if ok {
+                                                s.tr("Identity matches", "Копия ключа совпадает")
+                                            } else {
+                                                s.tr("Different identity", "Ключи не совпадают")
+                                            }
+                                            .into()
+                                        }
+                                    },
+                                )
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(self.btn(
+                            "begin",
+                            self.tr("Rotate key…", "Сменить ключ…"),
+                            I::KeyRound,
+                            false,
+                            cx,
+                            |s, w, cx| s.push(Rotate, w, cx),
+                        )),
+                )
             }
         }
         let mut page = col().gap_3().child(card.flex_shrink_0());
@@ -5342,28 +5480,49 @@ impl Desk {
                         })
                 })
                 .count();
-            let mut rows=self.card().gap_1().flex_shrink_0().child(row().child(self.tr("Recovery checks","Проверка восстановления")).child(div().flex_1()).child(self.muted(format!("{checked} / {}",archive::HOSTS.len()))).when(!self.data.copies.is_empty(),|r|r.child(self.btn("verify-all",self.tr("Verify all","Проверить все"),I::CircleCheck,false,cx,|s,_,cx|s.verify_latest(cx)))))
+            let available = archive::HOSTS
+                .iter()
+                .filter(|&&h| self.data.copies.iter().any(|c| c.host == h))
+                .count();
+            let mut rows=self.card().gap_1().flex_shrink_0().child(row().child(self.tr("Recovery checks","Проверка восстановления")).child(div().flex_1()).child(self.muted(format!("{checked} / {available}"))).when(!self.data.copies.is_empty(),|r|r.child(self.btn("verify-all",self.tr("Verify latest","Проверить последние"),I::CircleCheck,false,cx,|s,_,cx|s.verify_latest(cx)))))
                 .child(self.muted(self.tr("Decrypt and verify the latest local snapshot. Results last until you close Veyra.","Расшифровка и проверка последнего снимка. Результаты видны до закрытия Veyra.")));
             rows = rows.child(
                 row()
                     .gap_1()
                     .my_2()
-                    .children(archive::HOSTS.iter().map(|&h| {
-                        let ok = self
-                            .data
-                            .copies
-                            .iter()
-                            .find(|c| c.host == h)
-                            .is_some_and(|c| {
-                                self.verified_copies.get(h).is_some_and(|(d, m, ok)| {
-                                    *ok && *d == c.date && *m == c.modified
-                                })
-                            });
-                        div().flex_1().h(px(4.)).rounded_sm().bg(rgb(if ok {
-                            self.success()
+                    .children(archive::HOSTS.iter().filter_map(|&h| {
+                        let c = self.data.copies.iter().find(|c| c.host == h)?;
+                        let result = self
+                            .verified_copies
+                            .get(h)
+                            .filter(|(d, m, _)| *d == c.date && *m == c.modified)
+                            .map(|v| v.2);
+                        let running = self
+                            .checking
+                            .as_ref()
+                            .is_some_and(|(host, _, _, _)| host == h);
+                        let color = match result {
+                            Some(true) => self.success(),
+                            Some(false) => self.event_color("missing"),
+                            None if running => self.accent(),
+                            None => self.line(),
+                        };
+                        let track = div().flex_1().h(px(4.)).rounded_sm().bg(rgb(self.line()));
+                        let fill = div().h_full().rounded_sm().bg(rgb(color));
+                        let fill = if self.prefs.motion && result.is_some() {
+                            fill.with_animation(
+                                (
+                                    "check-fill",
+                                    archive::HOSTS.iter().position(|v| *v == h).unwrap(),
+                                ),
+                                Animation::new(self.prefs.duration(245)),
+                                |b, t| b.w(relative(ease(t))),
+                            )
+                            .into_any_element()
                         } else {
-                            self.line()
-                        }))
+                            fill.w_full().into_any_element()
+                        };
+                        Some(track.child(fill))
                     })),
             );
             for (i, h) in archive::HOSTS.iter().enumerate() {
@@ -5382,6 +5541,7 @@ impl Desk {
                     .child(div().w(relative(0.23)).truncate().child(host));
                 if let Some(c) = latest {
                     let date = c.date.clone();
+                    let copy = c.clone();
                     let stamp = c.modified;
                     let result = self
                         .verified_copies
@@ -5395,13 +5555,17 @@ impl Desk {
                         .child(self.muted(bytes(c.bytes)))
                         .child(div().flex_1())
                         .child(
-                            self.muted(if verified {
-                                self.tr("Verified", "Проверен")
-                            } else if result == Some(false) {
-                                self.tr("Failed", "Ошибка")
-                            } else {
-                                self.tr("Unchecked", "Не проверен")
-                            })
+                            self.muted(
+                                if self.checking.as_ref().is_some_and(|(h, _, _, _)| h == host) {
+                                    self.tr("Checking…", "Проверка…")
+                                } else if verified {
+                                    self.tr("Verified", "Проверен")
+                                } else if result == Some(false) {
+                                    self.tr("Failed", "Ошибка")
+                                } else {
+                                    self.tr("Unchecked", "Не проверен")
+                                },
+                            )
                             .when(result == Some(false), |r| {
                                 r.text_color(rgb(self.event_color("missing")))
                             })
@@ -5415,23 +5579,12 @@ impl Desk {
                             I::CircleCheck,
                             false,
                             cx,
-                            move |s, _, cx| {
-                                let d = date.clone();
-                                s.verified_copies.remove(host);
-                                s.job(cx, inspect_copy(host.into(), d.clone()), move |s, _, _| {
-                                    s.verified_copies.insert(host.into(), (d, stamp, true));
-                                    s.message = format!(
-                                        "{} · {}",
-                                        host,
-                                        s.tr("Snapshot verified", "Снимок проверен")
-                                    );
-                                })
-                            },
+                            move |s, _, cx| s.check_copies(vec![copy.clone()], cx),
                         ));
                 } else {
                     line = line.child(self.muted(self.tr("No local snapshot", "Нет снимка")));
                 }
-                rows = rows.child(line);
+                rows = rows.child(line.opacity(self.row_opacity(i, archive::HOSTS.len())));
             }
             page = page.child(rows);
         }
@@ -5439,12 +5592,6 @@ impl Desk {
             .overflow_y_scroll()
             .into_any_element()
     }
-}
-fn report(s: &mut Desk, v: Value, _: &mut Context<Desk>) {
-    s.message = v
-        .as_str()
-        .map(String::from)
-        .unwrap_or_else(|| v.to_string())
 }
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5472,7 +5619,7 @@ impl Render for Desk {
         self.motion
             .tick(&self.prefs, self.page == Home, self.dark, w);
         if let Some((start, _)) = self.rail_motion {
-            if start.elapsed() < self.prefs.duration(160) {
+            if self.prefs.motion && start.elapsed() < self.prefs.duration(215) {
                 w.request_animation_frame()
             } else {
                 self.rail_motion = None
@@ -5592,7 +5739,16 @@ impl Render for Desk {
                 Self::start_recovery,
             ));
         }
-        if self.busy {
+        if let Some((host, _, n, total)) = &self.checking {
+            bar = bar
+                .when(self.prefs.motion, |b| {
+                    b.child(gpui_component::spinner::Spinner::new())
+                })
+                .child(self.muted(format!(
+                    "{} · {host}   {n}/{total}",
+                    self.tr("Checking", "Проверка")
+                )))
+        } else if self.busy {
             if self.page != SetupPage || (!self.setup.pending && self.setup.file.is_none()) {
                 bar = bar.child(self.muted(self.tr("Working…", "Выполняется…")))
             }
@@ -5756,7 +5912,7 @@ impl Render for Desk {
                 cx.stop_propagation()
             }))
             .child(self.sidebar(cx))
-            .child(
+            .child(row().gap_0().h_full().min_w_0().flex_1().child(
                 if matches!(self.page, Keys | Rotate | Restore)
                     || (self.page == SetupPage && self.setup.target.is_none())
                 {
@@ -5779,7 +5935,7 @@ impl Render for Desk {
                 } else {
                     content
                 },
-            )
+            ))
             .when_some(self.toast.as_ref(), |r, (text, _)| {
                 r.child(
                     self.card()

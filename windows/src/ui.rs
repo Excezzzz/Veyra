@@ -7,6 +7,8 @@ use std::{path::PathBuf, sync::mpsc, time::Instant};
 enum Done {
     Loaded(PathBuf, store::Index),
     Exported,
+    Compared(bool),
+    Checked(usize, usize),
     Created(PathBuf),
 }
 struct App {
@@ -16,6 +18,9 @@ struct App {
     search: String,
     notice: String,
     task: Option<mpsc::Receiver<Result<Done>>>,
+    fingerprint: Option<String>,
+    progress: Option<mpsc::Receiver<(usize, bool)>>,
+    checks: Vec<(String, Option<bool>)>,
     tab: usize,
     start: Instant,
     speed: f32,
@@ -29,6 +34,9 @@ impl Default for App {
             search: String::new(),
             notice: String::new(),
             task: None,
+            fingerprint: None,
+            progress: None,
+            checks: vec![],
             tab: 0,
             start: Instant::now(),
             speed: 1.,
@@ -102,9 +110,100 @@ impl App {
                 self.tab = 0;
                 format!("Backup verified and saved to {}", self.archive.display())
             }
+            Ok(Done::Compared(true)) => "The selected keys match".into(),
+            Ok(Done::Compared(false)) => "Different keys. Check your offline copy.".into(),
+            Ok(Done::Checked(n, total)) => format!("{n} of {total} snapshots verified"),
             Ok(Done::Exported) => "File exported successfully".into(),
             Err(e) => format!("Could not finish   ·   {e}"),
         };
+    }
+    fn keys(&mut self, ui: &mut Ui) {
+        ui.heading("Recovery checks");
+        ui.label("Compare your offline identity with the selected key, or test several snapshots without exporting files.");
+        if let Some(fp) = &self.fingerprint {
+            ui.horizontal(|ui| {
+                ui.monospace(fp);
+                if ui.button("Copy fingerprint").clicked() {
+                    ui.ctx().copy_text(fp.clone())
+                }
+            });
+        }
+        let key = self.job.key.clone();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Check offline copy…").clicked()
+                && let Some(path) = FileDialog::new().pick_file()
+            {
+                let key = key.clone();
+                self.start(ui.ctx(), "Comparing identities…", move || {
+                    Ok(Done::Compared(store::compare(&key, &path)?))
+                });
+            }
+            if ui.button("Verify snapshots…").clicked()
+                && let Some(paths) = FileDialog::new()
+                    .add_filter("Encrypted snapshots", &["age"])
+                    .pick_files()
+            {
+                self.checks = paths
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                            None,
+                        )
+                    })
+                    .collect();
+                let (tx, rx) = mpsc::channel();
+                self.progress = Some(rx);
+                let ctx = ui.ctx().clone();
+                self.start(ui.ctx(), "Verifying snapshots…", move || {
+                    let id = store::identity(&key)?;
+                    let mut passed = 0;
+                    for (i, p) in paths.iter().enumerate() {
+                        let ok = store::scan(p, &id, None).is_ok();
+                        if ok {
+                            passed += 1
+                        }
+                        if tx.send((i, ok)).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
+                    }
+                    Ok(Done::Checked(passed, paths.len()))
+                });
+            }
+        });
+        if !self.checks.is_empty() {
+            let done = self.checks.iter().filter(|(_, r)| r.is_some()).count();
+            let total = self.checks.len();
+            let fraction = done as f32 / total as f32;
+            let value = if self.speed > 0. {
+                ui.ctx()
+                    .animate_value_with_time("checks".into(), fraction, 0.18 / self.speed)
+            } else {
+                fraction
+            };
+            ui.add(egui::ProgressBar::new(value).text(format!("{done} / {total} checked")));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (i, (name, result)) in self.checks.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [110., 24.],
+                            egui::Label::new(match result {
+                                Some(true) => "Verified",
+                                Some(false) => "Failed",
+                                None if self.task.is_none() => "Not checked",
+                                None if i == done => "Checking…",
+                                None => "Queued",
+                            }),
+                        );
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                }
+            });
+        }
     }
     fn snapshots(&mut self, ui: &mut Ui) {
         if choice(ui, "Choose snapshot", &mut self.archive, || {
@@ -243,9 +342,19 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll();
+        if let Some(rx) = &self.progress {
+            for (i, ok) in rx.try_iter() {
+                if let Some(row) = self.checks.get_mut(i) {
+                    row.1 = Some(ok)
+                }
+            }
+            if self.task.is_none() {
+                self.progress = None;
+            }
+        }
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if self.task.is_some() {
+                if self.task.is_some() && self.speed > 0. {
                     ui.spinner();
                 }
                 ui.label(if self.notice.is_empty() {
@@ -274,9 +383,9 @@ impl eframe::App for App {
             });
             let mut tabs=Vec::new();
             ui.horizontal(|ui|{
-                for (i,title) in ["Snapshots","Server backup"].iter().enumerate(){
+                for (i,title) in ["Snapshots","Server backup","Keys"].iter().enumerate(){
                     let b=ui.add(egui::Button::new(RichText::new(*title).size(16.)).frame(false));
-                    if b.clicked(){self.tab=i;}
+                    if b.clicked() && self.tab!=i {self.tab=i;self.start=Instant::now();}
                     tabs.push(b.rect);
                 }
             });
@@ -287,15 +396,15 @@ impl eframe::App for App {
             ui.painter().hline(left..=right,active.bottom(),(2.,Color32::from_rgb(89,143,225)));
             ui.add_space(8.);
             ui.add_enabled_ui(self.task.is_none(),|ui|{
-                if choice(ui,"Choose age identity",&mut self.job.key,||FileDialog::new().pick_file()){self.files.clear();self.notice.clear();}
-                if self.tab==0 {self.snapshots(ui)}else{
+                if choice(ui,"Choose age identity",&mut self.job.key,||FileDialog::new().pick_file()){self.files.clear();self.checks.clear();self.notice.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));}
+                if self.tab==0 {self.snapshots(ui)}else if self.tab==1 {self.server(ui)}else{
                     if ui.button("Create new identity…").clicked() && let Some(path)=FileDialog::new().set_file_name("veyra-identity.txt").save_file(){
                         match store::generate(&path){
-                            Ok(())=>{self.job.key=path;self.files.clear();self.notice="Keep this secret identity offline. Losing it prevents recovery.".into();}
+                            Ok(())=>{self.job.key=path;self.files.clear();self.checks.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));self.notice="Keep this secret identity offline. Losing it prevents recovery.".into();}
                             Err(e)=>self.notice=e.to_string()
                         }
                     }
-                    self.server(ui);
+                    self.keys(ui);
                 }
             });
         });
