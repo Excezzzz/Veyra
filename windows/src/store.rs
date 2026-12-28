@@ -41,6 +41,21 @@ pub fn encrypt(mut source: impl Read, key: &Identity, out: &mut File) -> Result<
 pub type Index = BTreeMap<String, u64>;
 // Never join an untrusted archive name to a local destination.
 pub fn scan(path: &Path, key: &Identity, export: Option<(&str, &Path)>) -> Result<Index> {
+    read_archive(path, key, export, None)
+}
+pub const LIMIT: u64 = 8 << 20;
+pub fn preview(path: &Path, key: &Identity, name: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let index = read_archive(path, key, None, Some((name, &mut bytes)))?;
+    ensure!(index.contains_key(name), "File missing");
+    Ok(bytes)
+}
+fn read_archive(
+    path: &Path,
+    key: &Identity,
+    export: Option<(&str, &Path)>,
+    mut preview: Option<(&str, &mut Vec<u8>)>,
+) -> Result<Index> {
     let input = age::Decryptor::new(io::BufReader::new(File::open(path)?))?
         .decrypt(std::iter::once(key as &dyn age::Identity))?;
     let mut decoded = flate2::read::MultiGzDecoder::new(input);
@@ -70,6 +85,15 @@ pub fn scan(path: &Path, key: &Identity, export: Option<(&str, &Path)>) -> Resul
             index.insert(name.clone(), entry.size()).is_none(),
             "Duplicate entry"
         );
+        if let Some((wanted, buf)) = &mut preview
+            && *wanted == name
+        {
+            ensure!(entry.size() <= LIMIT, "Preview limit is 8 MiB");
+            ensure!(
+                entry.read_to_end(buf)? as u64 == index[&name],
+                "Incomplete file"
+            );
+        }
         if let Some((wanted, dest)) = export.filter(|(n, _)| *n == name) {
             let mut tmp = NamedTempFile::new_in(dest.parent().context("Choose a local folder")?)?;
             ensure!(

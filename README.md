@@ -6,7 +6,7 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 ## First backup
 
-1. [Install Veyra](packaging/release.md) on Linux x86-64. Windows x64 beta runs natively and supports existing nodes and local file recovery.
+1. [Install Veyra](packaging/release.md) on Linux x86-64. Windows x64 beta runs natively and supports node setup, scheduled backups and local file recovery.
 2. Verify the server’s SSH host key and set up key-based login. In **Connect server**, enter the SSH alias and IP address. VPN is the default.
 3. Choose **Docker** or **Native** (bubblewrap). Select the files and click **Install and test**. The trial needs over 20 GiB free on the laptop.
 4. Save an offline copy of `~/.config/statusnik-backup/identity`. Restart Veyra and enable **Scheduled backups** in Settings.

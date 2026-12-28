@@ -1,6 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
 mod backup;
+mod browse;
+mod connect;
+mod plans;
+#[path = "../../src/privacy.rs"]
+mod privacy;
 mod store;
 #[cfg(windows)]
 mod ui;
@@ -16,8 +21,20 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         #[cfg(windows)]
+        [op] if op == std::path::Path::new("--scheduled") => {
+            let mut schedule = plans::Schedule::open()?;
+            let mut failed = false;
+            for i in 0..schedule.plans.len() {
+                if schedule.plans[i].ready(plans::now()) && schedule.execute(i).is_err() {
+                    failed = true;
+                }
+            }
+            anyhow::ensure!(!failed, "Scheduled job failed");
+            Ok(())
+        }
+        #[cfg(windows)]
         [op, profile, user, adapter, key, folder] if op == std::path::Path::new("--backup") => {
-            backup::Job {
+            plans::Job {
                 profile: profile.clone(),
                 user: user.to_string_lossy().into(),
                 adapter: adapter.to_string_lossy().into(),
