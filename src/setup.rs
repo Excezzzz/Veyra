@@ -305,6 +305,7 @@ impl Desk {
                 s.setup.target = Some(target);
                 s.setup.path = path;
                 s.setup.entries = entries;
+                s.motion.rows = Some(std::time::Instant::now());
                 s.setup.refilter(cx);
             },
         );
@@ -840,8 +841,10 @@ impl Desk {
                             "remote-entries",
                             form.visible.len(),
                             cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                                let count = range.len();
                                 range
-                                    .map(|index| {
+                                    .enumerate()
+                                    .map(|(position, index)| {
                                         let i = s.setup.visible[index];
                                         let e = &s.setup.entries[i];
                                         let path = if s.setup.path.is_empty() {
@@ -865,6 +868,7 @@ impl Desk {
                                                 excluded_by(p, &s.setup.masks.read(cx).value())
                                             });
                                         row()
+                                            .opacity(s.row_opacity(position, count))
                                             .h(rems(2.4))
                                             .w_full()
                                             .rounded_md()
@@ -1231,6 +1235,7 @@ impl Desk {
                 let setting =
                     |label: &'static str| row().min_h(rems(2.6)).child(div().flex_1().child(label));
                 self.card()
+                    .opacity(self.row_opacity(i, archive::HOSTS.len()))
                     .py(rems(if self.prefs.compact { 0.55 } else { 1.05 }))
                     .px(rems(if width >= 61. { 1.25 } else { 0.9 }))
                     .flex_shrink_0()

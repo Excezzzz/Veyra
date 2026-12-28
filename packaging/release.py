@@ -22,6 +22,7 @@ ASSETS = (
 )
 SOURCE = ASSETS + (
     "worker/.gitignore", ".gitignore", "packaging/zbus.sha256", "packaging/manifest.py", "packaging/isolate.sh",
+    "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs",
     "packaging/release-wsl.rs", "Cargo.lock", "Cargo.toml", "build.sh", "packaging/release.py",
     "src/archive.rs", "src/bin/statusnik-sync.rs", "src/catalog.rs",
     "src/document.rs", "src/media.rs", "src/tray.rs", "src/places.rs", "src/recovery.rs", "src/explorer.rs", "src/desktop.rs", "src/main.rs", "src/nodes.rs", "src/sync.rs", "src/setup.rs", "src/schedule.rs",

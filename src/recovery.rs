@@ -68,6 +68,7 @@ impl Desk {
             .filter(|i| visible.contains(i))
             .into_iter()
             .collect();
+        self.motion.rows = Some(std::time::Instant::now());
         self.recovery = Some(Recovery {
             chosen,
             visible,
@@ -188,6 +189,7 @@ impl Desk {
                             |s, _, _| {
                                 let r = s.recovery.as_mut().unwrap();
                                 r.review = true;
+                                s.motion.rows = Some(std::time::Instant::now());
                                 r.scroll = Default::default()
                             },
                         ))
@@ -210,11 +212,14 @@ impl Desk {
                     } else {
                         r.visible[range].to_vec()
                     };
+                    let count = ids.len();
                     ids.into_iter()
-                        .map(|i| {
+                        .enumerate()
+                        .map(|(position, i)| {
                             let checked = r.chosen.contains(&i);
                             let name = s.files[i].name.clone();
                             row()
+                                .opacity(s.row_opacity(position, count))
                                 .id(("recover", i))
                                 .px_3()
                                 .h(rems(2.35))

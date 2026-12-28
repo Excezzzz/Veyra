@@ -1414,7 +1414,7 @@ impl Desk {
         }
         if self.page != p && p != Home {
             self.motion.totals = Some(std::time::Instant::now());
-            if matches!(p, History | Settings) {
+            if matches!(p, History | Settings | Activity | Files | Restore) {
                 self.motion.rows = self.motion.totals;
             }
         }
@@ -1634,6 +1634,7 @@ impl Desk {
                 s.changed = changed;
                 s.files = entries;
                 s.active = Some(c);
+                s.motion.rows = Some(std::time::Instant::now());
                 if !compare || !s.files.iter().any(|f| f.name.starts_with(&s.folder)) {
                     s.folder.clear();
                 }
@@ -3071,11 +3072,14 @@ impl Desk {
                     "events",
                     indices.len(),
                     cx.processor(move |s, range: std::ops::Range<usize>, _, _| {
+                        let count = range.len();
                         range
-                            .map(|i| {
+                            .enumerate()
+                            .map(|(position, i)| {
                                 let e = &s.data.events[indices[i]];
                                 let color = s.event_color(&e.kind);
                                 row()
+                                    .opacity(s.row_opacity(position, count))
                                     .w_full()
                                     .h(rems(if s.prefs.compact { 2. } else { 2.6 }))
                                     .text_size(rems(0.82))
@@ -3584,12 +3588,15 @@ impl Desk {
                             "directory",
                             self.rows.len(),
                             cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                                let count = range.len();
                                 range
-                                    .map(|i| {
+                                    .enumerate()
+                                    .map(|(position, i)| {
                                         let r = &s.rows[i];
                                         let hover = s.line();
                                         let current = !r.dir && s.selected == Some(r.index);
                                         row()
+                                            .opacity(s.row_opacity(position, count))
                                             .id(("entry", i))
                                             .justify_start()
                                             .text_left()
@@ -4272,6 +4279,9 @@ impl Desk {
         }
         self.trail.visit(&self.folder);
         self.trail.visit(&path);
+        if self.folder != path {
+            self.motion.rows = Some(std::time::Instant::now());
+        }
         self.folder = path;
         if self.folder.is_empty() {
             self.scoped_search = false;
