@@ -43,29 +43,42 @@ fn run() -> anyhow::Result<()> {
         #[cfg(windows)]
         [op] if op == std::path::Path::new("--background") => native::background_tick(),
         #[cfg(windows)]
-        [op, profile, user, adapter, key, folder] if op == std::path::Path::new("--backup") => {
-            plans::Job {
+        [op, profile, user, adapter, key, folder]
+            if op == std::path::Path::new("--backup") || op == std::path::Path::new("--trial") =>
+        {
+            let job = plans::Job {
                 direct: false,
                 profile: profile.clone(),
                 user: user.to_string_lossy().into(),
                 adapter: adapter.to_string_lossy().into(),
                 key: key.clone(),
                 folder: folder.clone(),
+            };
+            job.validate()?;
+            if op == std::path::Path::new("--trial") {
+                return job.trial();
             }
-            .run()?;
+            job.run()?;
             Ok(())
         }
         #[cfg(windows)]
-        [op, profile, user, key, folder] if op == std::path::Path::new("--backup-direct") => {
-            plans::Job {
+        [op, profile, user, key, folder]
+            if op == std::path::Path::new("--backup-direct")
+                || op == std::path::Path::new("--trial-direct") =>
+        {
+            let job = plans::Job {
                 direct: true,
                 profile: profile.clone(),
                 user: user.to_string_lossy().into(),
                 adapter: String::new(),
                 key: key.clone(),
                 folder: folder.clone(),
+            };
+            job.validate()?;
+            if op == std::path::Path::new("--trial-direct") {
+                return job.trial();
             }
-            .run()?;
+            job.run()?;
             Ok(())
         }
         #[cfg(windows)]

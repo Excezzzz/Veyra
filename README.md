@@ -6,7 +6,7 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 | Desktop | Ready to install |
 | --- | --- |
-| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.6/veyra-1.6.0-beta.6-windows-x64.exe) |
+| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.7/veyra-1.6.0-beta.7-windows-x64.exe) |
 | Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra_1.5.8-1_amd64.deb) |
 | Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra-1.5.8-1.x86_64.rpm) |
 | Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra-1.5.8-linux-x86_64.tar.gz) |

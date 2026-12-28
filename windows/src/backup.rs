@@ -279,7 +279,11 @@ impl Job {
         let temp = tempfile::tempdir_in(&self.folder)?;
         let mut trial = self.clone();
         trial.folder = temp.path().to_owned();
-        trial.collect_inner(None, true)?;
+        let pin = format!("{:x}", Sha256::digest(std::fs::read(&self.profile)?));
+        let recipient = store::identity(&self.key)?.to_public().to_string();
+        trial.collect_inner(Some((&pin, &recipient)), true)?;
+        self.endpoint(Some(&pin))?;
+        ensure!(store::identity(&self.key)?.to_public().to_string() == recipient);
         temp.close()?;
         let marker = self.profile.with_extension("pending");
         if marker.try_exists()? {

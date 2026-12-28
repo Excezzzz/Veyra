@@ -134,6 +134,9 @@ pub struct Session {
 fn stamp(m: &fs::Metadata) -> (u64, u64, i64, i64) {
     (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
 }
+pub(crate) fn archive_budget(free: u64) -> u64 {
+    free.saturating_sub((free / 4).max(512 << 20))
+}
 #[cfg(unix)]
 pub(crate) fn space() -> io::Result<u64> {
     let mut v = std::mem::MaybeUninit::uninit();
@@ -142,9 +145,7 @@ pub(crate) fn space() -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     let v = unsafe { v.assume_init() };
-    Ok((v.f_bavail * v.f_frsize)
-        .saturating_sub(512 << 20)
-        .min(3 << 30))
+    Ok(archive_budget(v.f_bavail.saturating_mul(v.f_frsize)))
 }
 fn index<R: Read>(source: R) -> io::Result<(Data, Vec<Entry>)> {
     #[cfg(unix)]

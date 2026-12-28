@@ -42,7 +42,7 @@ pub fn space() -> io::Result<u64> {
     Ok(memory_budget(status.ullAvailPhys, status.ullAvailPageFile))
 }
 fn memory_budget(available: u64, commit: u64) -> u64 {
-    available.min(commit).saturating_sub(512 << 20).min(3 << 30)
+    crate::archive::archive_budget(available.min(commit))
 }
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Veyra")
