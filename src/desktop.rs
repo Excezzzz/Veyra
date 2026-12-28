@@ -135,6 +135,8 @@ struct Data {
 }
 #[derive(Default)]
 struct Motion {
+    tab: Option<(std::time::Instant, [f32; 3])>,
+    rows: Option<std::time::Instant>,
     folds: BTreeMap<usize, Fold>,
     totals: Option<std::time::Instant>,
     chart: Option<std::time::Instant>,
@@ -174,9 +176,20 @@ fn mix(light: u32, dark: u32, t: f32) -> u32 {
     };
     channel(16) | channel(8) | channel(0)
 }
+fn tab_weights(index: usize, from: [f32; 3], progress: f32) -> [f32; 3] {
+    std::array::from_fn(|i| from[i] + (u8::from(index == i) as f32 - from[i]) * ease(progress))
+}
 impl Motion {
+    fn weights(&self, index: usize, speed: f32) -> [f32; 3] {
+        let (from, t) = self.tab.map_or(([0.; 3], 1.), |(start, from)| {
+            (from, start.elapsed().as_secs_f32() * speed / 0.2)
+        });
+        tab_weights(index, from, t)
+    }
+
     fn start(&mut self) {
         let now = std::time::Instant::now();
+        self.rows = Some(now);
         self.totals = Some(now);
         self.chart = Some(now);
         self.grid = Some(now);
@@ -193,10 +206,19 @@ impl Motion {
         }
         if !enabled {
             self.theme = None;
+            self.rows = None;
             self.totals = None;
         }
-        let mut active = !self.folds.is_empty();
+        if !enabled
+            || self
+                .tab
+                .is_some_and(|(t, _)| t.elapsed() >= prefs.duration(200))
+        {
+            self.tab = None;
+        }
+        let mut active = !self.folds.is_empty() || self.tab.is_some();
         for (start, ms) in [
+            (&mut self.rows, 290),
             (&mut self.totals, 400),
             (&mut self.chart, 360),
             (&mut self.grid, 430),
@@ -1045,6 +1067,35 @@ impl Desk {
     fn hot(&self) -> u32 {
         self.tone(0x181818, 0xe7ebf3)
     }
+    // Keep virtual row metrics constant, including while a row is partly revealed.
+    fn list_row(&self, index: usize, height: f32, item: impl IntoElement) -> AnyElement {
+        let Some(start) = self.motion.rows.filter(|_| self.prefs.motion && index < 12) else {
+            return item.into_any_element();
+        };
+        let fraction = wave(
+            start.elapsed().as_secs_f32() * 1000. * self.prefs.speed(),
+            index,
+            12,
+            132.,
+            158.,
+        );
+        if fraction >= 1. {
+            return item.into_any_element();
+        }
+        col()
+            .h(rems(height))
+            .flex_shrink_0()
+            .w_full()
+            .child(
+                div()
+                    .overflow_hidden()
+                    .w_full()
+                    .h(rems(height * fraction))
+                    .opacity(fraction)
+                    .child(div().w_full().h(rems(height)).flex_shrink_0().child(item)),
+            )
+            .into_any_element()
+    }
     fn animated_size(&self, n: u64) -> String {
         sized(
             n,
@@ -1376,6 +1427,9 @@ impl Desk {
         }
         if self.page != p && p != Home {
             self.motion.totals = Some(std::time::Instant::now());
+            if matches!(p, History | Settings) {
+                self.motion.rows = self.motion.totals;
+            }
         }
         self.page = p;
         let hint = if p == Files {
@@ -1502,6 +1556,9 @@ impl Desk {
                 .pop()
                 .unwrap_or((Home, String::new(), String::new(), String::new()));
         self.nav(p, w, cx);
+        if self.filter != h || self.date != d {
+            self.motion.rows = Some(std::time::Instant::now());
+        }
         self.filter = h;
         self.date = d;
         self.reset_search(w, cx, q)
@@ -1516,6 +1573,9 @@ impl Desk {
         }
         self.history_scroll = Default::default();
         cx.notify();
+        if self.filter != h || self.date != d {
+            self.motion.rows = Some(std::time::Instant::now());
+        }
         self.filter = h;
         self.date = d
     }
@@ -2609,7 +2669,7 @@ impl Desk {
                     .child(self.muted("—").w(relative(0.1)))
                     .child(div().w(rems(4.5)));
             }
-            table = table.child(r);
+            table = table.child(self.list_row(i, if self.prefs.compact { 2.35 } else { 3.25 }, r));
         }
         col()
             .gap_3()
@@ -3286,7 +3346,7 @@ impl Desk {
                                         let c = &s.data.copies[copies[i]];
                                         let target = c.clone();
                                         let check = target.clone();
-                                        row()
+                                        let item = row()
                                             .w_full()
                                             .id(("snapshot", i))
                                             .cursor_pointer()
@@ -3374,7 +3434,8 @@ impl Desk {
                                                         report,
                                                     )
                                                 },
-                                            )))
+                                            )));
+                                        s.list_row(i, if s.prefs.compact { 2.35 } else { 3. }, item)
                                     })
                                     .collect()
                             }),
@@ -4671,7 +4732,14 @@ impl Desk {
                     |s, v, _| s.data.status = v,
                 )
             }));
+        let weights = self
+            .motion
+            .weights(self.settings_section, self.prefs.speed());
+        let indicator = std::rc::Rc::new(std::cell::Cell::new(None::<Bounds<gpui::Pixels>>));
+        let paint = indicator.clone();
+        let ink = rgb(self.fg());
         let tabs = row()
+            .relative()
             .flex_shrink_0()
             .gap_4()
             .flex_wrap()
@@ -4697,19 +4765,54 @@ impl Desk {
                         .py_2()
                         .cursor_pointer()
                         .text_color(rgb(if active { self.fg() } else { self.dim() }))
-                        .when(active, |r| {
-                            r.border_color(rgb(self.fg()))
-                                .font_weight(FontWeight::MEDIUM)
-                        })
+                        .when(active, |r| r.font_weight(FontWeight::MEDIUM))
                         .when(!active, |r| r.hover(|b| b.text_color(rgb(self.fg()))))
                         .child(Icon::new(icon).size(rems(1.)))
                         .child(div().truncate().child(title))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.editing_comment = None;
+                            if s.settings_section == i {
+                                return;
+                            }
+                            let from = s.motion.weights(s.settings_section, s.prefs.speed());
+                            let now = std::time::Instant::now();
+                            s.motion.tab = s.prefs.motion.then_some((now, from));
+                            if i == 0 {
+                                s.motion.rows = Some(now);
+                            }
                             s.settings_section = i;
                             cx.notify()
                         }))
                 }),
+            )
+            .on_children_prepainted(move |bounds, _, _| {
+                if bounds.len() < 3 {
+                    return;
+                }
+                let mut x = px(0.);
+                let mut y = px(0.);
+                let mut width = px(0.);
+                for (b, k) in bounds.iter().zip(weights) {
+                    x += b.left() * k;
+                    y += b.bottom() * k;
+                    width += b.size.width * k;
+                }
+                indicator.set(Some(Bounds::new(
+                    gpui::point(x, y - px(2.)),
+                    size(width, px(2.)),
+                )));
+            })
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, w, _| {
+                        if let Some(b) = paint.get() {
+                            w.paint_quad(gpui::fill(b, ink));
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
             );
         let service = col()
             .flex_shrink_0()
