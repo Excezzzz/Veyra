@@ -43,6 +43,8 @@ fn archive(name: &str, bytes: &[u8]) -> Result<Option<String>> {
 pub enum Content {
     Text(String),
     Image(image::RgbaImage),
+    #[cfg(windows)]
+    Pdf(crate::documents::Pdf),
     Unsupported,
 }
 pub struct Preview {
@@ -80,7 +82,23 @@ impl Preview {
         } else if let Some(list) = archive(&name, &bytes)? {
             Content::Text(list)
         } else if bytes.starts_with(b"%PDF-") {
-            Content::Unsupported
+            #[cfg(windows)]
+            {
+                Content::Pdf(crate::documents::Pdf::new(bytes)?)
+            }
+            #[cfg(not(windows))]
+            {
+                Content::Unsupported
+            }
+        } else if name.to_ascii_lowercase().ends_with(".svg")
+            || String::from_utf8_lossy(&bytes[..bytes.len().min(512)])
+                .trim_start_matches('\u{feff}')
+                .trim_start()
+                .starts_with("<svg")
+        {
+            let source = std::str::from_utf8(&bytes)?;
+            masked |= privacy::sensitive_text(source);
+            Content::Image(crate::documents::svg(source)?)
         } else if let Ok(mut text) = String::from_utf8(bytes)
             && !text
                 .chars()

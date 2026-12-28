@@ -18,6 +18,14 @@ use std::{
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Plan {
     pub job: Job,
+    #[serde(default)]
+    pub keep: usize,
+    #[serde(default)]
+    pub history: Vec<crate::history::Snapshot>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub events: Vec<(u64, bool)>,
     pub interval: u64,
     pub due: u64,
     pub last: Option<(u64, bool)>,
@@ -45,6 +53,10 @@ impl Plan {
         let recipient = crate::store::identity(&job.key)?.to_public().to_string();
         Ok(Self {
             job,
+            keep: 0,
+            history: vec![],
+            note: String::new(),
+            events: vec![],
             interval,
             due: now() + interval * 3600,
             last: None,
@@ -57,6 +69,8 @@ impl Plan {
         self.interval != 0 && time >= self.due
     }
     pub fn record(&mut self, time: u64, output: Option<PathBuf>) {
+        self.events.insert(0, (time, output.is_some()));
+        self.events.truncate(672);
         self.last = Some((time, output.is_some()));
         if output.is_some() {
             self.latest = output;
@@ -68,6 +82,11 @@ pub struct Schedule {
     _lock: File,
     path: PathBuf,
     pub plans: Vec<Plan>,
+}
+impl Drop for Schedule {
+    fn drop(&mut self) {
+        let _ = self._lock.unlock();
+    }
 }
 impl Schedule {
     #[cfg(windows)]
@@ -88,14 +107,31 @@ impl Schedule {
         lock.try_lock()
             .context("Another Veyra scheduler is running")?;
         let path = dir.join("plans.json");
-        let plans = match File::open(&path) {
+        let plans: Vec<Plan> = match File::open(&path) {
             Ok(file) => {
-                ensure!(file.metadata()?.len() <= 1024 * 1024, "Schedule too large");
+                ensure!(
+                    file.metadata()?.len() <= 16 * 1024 * 1024,
+                    "Schedule too large"
+                );
                 serde_json::from_reader(file).context("Unreadable schedule")?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e.into()),
         };
+        ensure!(
+            plans.len() <= 128
+                && plans
+                    .iter()
+                    .all(|p| matches!(p.interval, 0 | 1 | 3 | 6 | 12 | 24 | 48 | 168)
+                        && (p.keep == 0 || (2..=365).contains(&p.keep))
+                        && p.history
+                            .iter()
+                            .map(|h| h.stamp)
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == p.history.len()),
+            "Invalid plan settings or duplicate history entries"
+        );
         Ok(Self {
             _lock: lock,
             path,
@@ -107,7 +143,7 @@ impl Schedule {
         let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         serde_json::to_writer(&mut tmp, &next)?;
         ensure!(
-            tmp.as_file().metadata()?.len() <= 1024 * 1024,
+            tmp.as_file().metadata()?.len() <= 16 * 1024 * 1024,
             "Schedule too large"
         );
         tmp.as_file().sync_all()?;
@@ -121,8 +157,13 @@ impl Schedule {
         let p = &mut plans[i];
         let result = p.job.collect(Some((&p.profile_hash, &p.recipient)));
         p.record(now(), result.as_ref().ok().cloned());
+        let cleanup = match &result {
+            Ok(path) => p.remember(path).and_then(|_| p.prune()),
+            Err(_) => Ok(()),
+        };
         self.save(plans)
             .context("Cannot save result. Schedule paused")?;
+        cleanup.context("Backup saved but history or cleanup failed")?;
         result
     }
 }

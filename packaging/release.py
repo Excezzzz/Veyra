@@ -22,7 +22,7 @@ ASSETS = (
 )
 SOURCE = ASSETS + (
     "worker/.gitignore", ".gitignore", "packaging/zbus.sha256", "packaging/manifest.py", "packaging/isolate.sh",
-    "windows/build.rs", "windows/worker.sha256", "windows/src/connect.rs", "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs", "windows/src/browse.rs", "windows/src/plans.rs", "src/privacy.rs",
+    "windows/build.rs", "windows/worker.sha256", "windows/src/connect.rs", "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs", "windows/src/browse.rs", "windows/src/documents.rs", "windows/src/history.rs", "windows/src/restore.rs", "windows/src/sources.rs", "windows/src/tray.rs", "windows/src/plans.rs", "src/privacy.rs",
     "packaging/release-wsl.rs", "Cargo.lock", "Cargo.toml", "build.sh", "packaging/release.py",
     "src/archive.rs", "src/bin/statusnik-sync.rs", "src/catalog.rs",
     "src/live.rs", "src/document.rs", "src/media.rs", "src/tray.rs", "src/places.rs", "src/recovery.rs", "src/explorer.rs", "src/desktop.rs", "src/main.rs", "src/nodes.rs", "src/sync.rs", "src/setup.rs", "src/schedule.rs",

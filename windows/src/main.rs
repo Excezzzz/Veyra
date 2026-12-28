@@ -3,10 +3,18 @@
 mod backup;
 mod browse;
 mod connect;
+mod documents;
+mod history;
 mod plans;
 #[path = "../../src/privacy.rs"]
 mod privacy;
+#[cfg(windows)]
+mod restore;
+#[cfg(windows)]
+mod sources;
 mod store;
+#[cfg(windows)]
+mod tray;
 #[cfg(windows)]
 mod ui;
 

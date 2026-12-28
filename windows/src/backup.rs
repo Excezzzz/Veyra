@@ -13,18 +13,18 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Node {
-    address: Option<Ipv4Addr>,
-    port: Option<u16>,
-    onboarded: bool,
-    native: bool,
-    sources: Vec<String>,
-    extra_sources: Vec<String>,
-    excludes: Vec<String>,
+pub(crate) struct Node {
+    pub(crate) address: Option<Ipv4Addr>,
+    pub(crate) port: Option<u16>,
+    pub(crate) onboarded: bool,
+    pub(crate) native: bool,
+    pub(crate) sources: Vec<String>,
+    pub(crate) extra_sources: Vec<String>,
+    pub(crate) excludes: Vec<String>,
 }
 use crate::{browse, plans::Job};
 use std::io::{Read, Write};
-fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
+pub(crate) fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
     ensure!(
         !adapter.trim().is_empty(),
         "Enter the Windows VPN adapter name"
@@ -76,7 +76,7 @@ fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
     Ok(ip)
 }
 impl Job {
-    fn endpoint(&self, expected: Option<&str>) -> Result<(&str, Node, Ipv4Addr, u16)> {
+    pub(crate) fn endpoint(&self, expected: Option<&str>) -> Result<(&str, Node, Ipv4Addr, u16)> {
         let alias = self
             .profile
             .file_stem()
@@ -103,7 +103,12 @@ impl Job {
         );
         Ok((alias, node, addr, port))
     }
-    fn ssh(&self, addr: Ipv4Addr, port: u16, remote: &str) -> Result<(Command, Ipv4Addr)> {
+    pub(crate) fn ssh(
+        &self,
+        addr: Ipv4Addr,
+        port: u16,
+        remote: &str,
+    ) -> Result<(Command, Ipv4Addr)> {
         ensure!(crate::connect::name(&self.user), "Check SSH username");
         let mut system = [0u16; 512];
         let n = unsafe {
@@ -270,6 +275,13 @@ impl Job {
         self.collect(None)
     }
     pub fn collect(&self, pin: Option<(&str, &str)>) -> Result<PathBuf> {
+        ensure!(
+            !self
+                .profile
+                .with_extension("sources-pending")
+                .try_exists()?,
+            "Finish the pending source update first"
+        );
         let id = store::identity(&self.key)?;
         ensure!(self.folder.is_dir(), "Choose a backup directory");
         let (alias, node, addr, port) = self.endpoint(pin.map(|p| p.0))?;

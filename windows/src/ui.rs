@@ -14,10 +14,15 @@ fn format_size(n: u64) -> String {
     } else if n < 1048576 {
         format!("{:.1} KiB", n as f64 / 1024.)
     } else {
-        format!("{:.1} MiB", n as f64 / 1048576.)
+        if n >= 1 << 30 {
+            format!("{:.2} GiB", n as f64 / 1073741824.)
+        } else {
+            format!("{:.1} MiB", n as f64 / 1048576.)
+        }
     }
 }
 enum Done {
+    Rekey(Schedule, Result<Job>),
     Installed(Job, Result<()>),
     Trial,
     View(View),
@@ -29,6 +34,14 @@ enum Done {
     Created(PathBuf),
 }
 struct App {
+    restore: crate::restore::Panel,
+    sources: crate::sources::Panel,
+    keep: usize,
+    note: String,
+    rotation: Option<usize>,
+    replacement: PathBuf,
+    destination: PathBuf,
+    offline: bool,
     fresh: bool,
     setup: crate::connect::Setup,
     worker: PathBuf,
@@ -85,6 +98,14 @@ impl Default for App {
             .map(|e| format!("Schedule unavailable · {e}"))
             .unwrap_or_default();
         Self {
+            restore: Default::default(),
+            sources: Default::default(),
+            keep: 0,
+            note: String::new(),
+            rotation: None,
+            replacement: Default::default(),
+            destination: Default::default(),
+            offline: false,
             fresh: false,
             setup: Default::default(),
             worker: Default::default(),
@@ -107,7 +128,7 @@ impl Default for App {
             fingerprint: None,
             progress: None,
             checks: vec![],
-            tab: 0,
+            tab: 7,
             start: Instant::now(),
             speed,
             dark,
@@ -149,6 +170,192 @@ fn choice(
     changed
 }
 impl App {
+    fn overview(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Backup overview");
+            if ui.button("Connect server").clicked() {
+                self.load_job(Job::default());
+                self.fresh = true;
+                self.switch(1);
+            }
+            if ui.button("Open snapshot").clicked() {
+                self.switch(0);
+            }
+        });
+        let Some(s) = &self.schedule else { return };
+        if s.plans.is_empty() {
+            ui.add_space(28.);
+            ui.heading("Start with a recovery key");
+            ui.label("Choose or create an age identity, connect a server and save a plan.");
+            if ui.button("Open Keys").clicked() {
+                self.switch(2);
+            }
+            return;
+        }
+        let total = s
+            .plans
+            .iter()
+            .flat_map(|p| &p.history)
+            .fold(0u64, |sum, h| sum.saturating_add(h.size));
+        let failures = s
+            .plans
+            .iter()
+            .filter(|p| matches!(p.last, Some((_, false))))
+            .count();
+        let elapsed = if self.speed > 0. {
+            self.start.elapsed().as_secs_f32() * self.speed
+        } else {
+            1.
+        };
+        let fraction = 1. - (1. - (elapsed / 0.4).min(1.)).powi(3);
+        ui.label(format!(
+            "{} plans    ·    {} tracked    ·    {} failed last runs",
+            s.plans.len(),
+            format_size((total as f64 * fraction as f64) as u64),
+            failures
+        ));
+        ui.weak(
+            "Last 28 days in UTC   ·   Filled squares mark successful runs. Red marks failures.",
+        );
+        let now = plans::now();
+        let mut action = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (i, p) in s.plans.iter().enumerate() {
+                ui.scope(|ui| {
+                    self.reveal_row(ui, i);
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(
+                            p.job
+                                .profile
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy(),
+                        );
+                        ui.weak(&p.note);
+                        if ui.button("Manage").clicked() {
+                            action = Some((i, None));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        let side = ((ui.available_width() - 84.) / 28.).clamp(6., 15.);
+                        for j in 0..28 {
+                            let day = (now / 86400).saturating_sub(27 - j);
+                            let result = p.events.iter().find(|e| e.0 / 86400 == day).map(|e| e.1);
+                            let (r, response) = ui
+                                .allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+                            let color = match result {
+                                Some(true) => ui.visuals().text_color(),
+                                Some(false) => Color32::from_rgb(207, 75, 70),
+                                None => ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            };
+                            let f = ((elapsed - j as f32 * 0.009) / 0.14).clamp(0., 1.);
+                            ui.painter().rect_filled(
+                                r.shrink(side * 0.32 * (1. - f).powi(2)),
+                                3.,
+                                color.gamma_multiply(f),
+                            );
+                            response.on_hover_text(format!(
+                                "{} days ago · {}",
+                                27 - j,
+                                match result {
+                                    Some(true) => "Verified",
+                                    Some(false) => "Failed",
+                                    None => "No run",
+                                }
+                            ));
+                        }
+                    });
+                    egui::CollapsingHeader::new("Recent runs")
+                        .id_salt(("runs", i))
+                        .show(ui, |ui| {
+                            for (stamp, ok) in p.events.iter().take(20) {
+                                ui.label(format!(
+                                    "{} min ago    ·    {}",
+                                    now.saturating_sub(*stamp) / 60,
+                                    if *ok { "Verified" } else { "Failed" }
+                                ));
+                            }
+                        });
+                    if elapsed < 0.41 {
+                        ui.ctx().request_repaint();
+                    }
+                    egui::CollapsingHeader::new(format!("Snapshot history ({})", p.history.len()))
+                        .id_salt(i)
+                        .show(ui, |ui| {
+                            for h in &p.history {
+                                if let Ok(path) = h.path(p) {
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Open").clicked() {
+                                            action = Some((i, Some(path.clone())));
+                                        }
+                                        ui.label(format_size(h.size));
+                                        ui.add(
+                                            egui::Label::new(
+                                                path.file_name()
+                                                    .unwrap_or_default()
+                                                    .to_string_lossy(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                }
+                            }
+                        });
+                });
+            }
+        });
+        if let Some((i, path)) = action {
+            let p = s.plans[i].clone();
+            self.edit_plan(p);
+            if let Some(path) = path {
+                self.archive = path;
+                self.switch(0);
+            }
+        }
+    }
+    fn edit_plan(&mut self, p: Plan) {
+        self.load_job(p.job);
+        self.interval = p.interval;
+        self.keep = p.keep;
+        self.note = p.note;
+        self.switch(1);
+    }
+    fn rotate_panel(&mut self, ui: &mut Ui) {
+        let Some(s) = &self.schedule else { return };
+        let mut start = None;
+        egui::CollapsingHeader::new("Change a plan’s recovery key").show(ui,|ui|{
+            ui.label("Re-encrypt tracked snapshots into an empty folder. The plan switches only after verification. Keep the old key for originals and untracked backups.");
+            for (i,p) in s.plans.iter().enumerate(){
+                let name=p.job.profile.file_stem().unwrap_or_default().to_string_lossy();
+                if ui.selectable_label(self.rotation==Some(i),format!("{name} · {} tracked",p.history.len())).clicked(){self.rotation=Some(i);self.replacement.clear();self.destination.clear();self.offline=false;}
+            }
+            if let Some(i)=self.rotation && let Some(p)=s.plans.get(i){
+                if choice(ui,"New age identity",&mut self.replacement,||FileDialog::new().pick_file()){self.offline=false;}
+                choice(ui,"Empty folder",&mut self.destination,||FileDialog::new().pick_folder());
+                ui.checkbox(&mut self.offline,"I saved a separate copy of the replacement key");
+                if ui.add_enabled(self.offline&&!p.history.is_empty()&&!self.replacement.as_os_str().is_empty()&&!self.destination.as_os_str().is_empty(),egui::Button::new("Re-encrypt and switch plan")).clicked(){start=Some(i);}
+            }
+        });
+        if let Some(i) = start {
+            let mut s = self.schedule.take().unwrap();
+            let key = self.replacement.clone();
+            let dir = self.destination.clone();
+            self.rotation = None;
+            self.start(ui.ctx(), "Re-encrypting and verifying…", move || {
+                let result = (|| -> Result<Job> {
+                    let mut next = s.plans.clone();
+                    next[i] = next[i].rekey(&key, &dir)?;
+                    let job = next[i].job.clone();
+                    s.save(next)?;
+                    Ok(job)
+                })();
+                Ok(Done::Rekey(s, result))
+            });
+        }
+    }
+
     fn theme(&mut self, ctx: &egui::Context) {
         let dark = *self
             .dark
@@ -192,24 +399,41 @@ impl App {
     }
 
     fn navigation(&mut self, ui: &mut Ui) {
-        let mut tabs = Vec::new();
+        let mut tabs = [egui::Rect::NOTHING; 8];
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 18.;
-            for (i, title) in ["Snapshots", "Server", "Keys", "Files", "Plans"]
-                .iter()
-                .enumerate()
-            {
-                let text = RichText::new(*title).size(16.);
+            ui.spacing_mut().item_spacing.x = if ui.available_width() < 750. {
+                10.
+            } else {
+                18.
+            };
+            for (i, title) in [
+                (7, "Overview"),
+                (4, "Plans"),
+                (1, "Server"),
+                (3, "Files"),
+                (5, "Sources"),
+                (0, "Snapshots"),
+                (6, "Restore"),
+                (2, "Keys"),
+            ] {
+                let text = RichText::new(title).size(if ui.max_rect().width() < 750. {
+                    14.
+                } else {
+                    16.
+                });
                 let text = if self.tab == i {
                     text.strong()
                 } else {
                     text.weak()
                 };
-                let b = ui.add_enabled(self.task.is_none(), egui::Button::new(text).frame(false));
+                let b = ui.add_enabled(
+                    self.task.is_none() && !self.restore.busy() && !self.sources.busy(),
+                    egui::Button::new(text).frame(false),
+                );
                 if b.clicked() && self.tab != i {
                     self.switch(i);
                 }
-                tabs.push(b.rect);
+                tabs[i] = b.rect;
             }
         });
         let active = tabs[self.tab];
@@ -432,6 +656,10 @@ impl App {
             }
             return;
         }
+        if let Content::Pdf(pdf) = &mut p.content {
+            pdf.show(ui);
+            return;
+        }
         egui::ScrollArea::both()
             .id_salt(("preview", &p.name))
             .show(ui, |ui| match &p.content {
@@ -442,6 +670,7 @@ impl App {
                             .extend(),
                     );
                 }
+                Content::Pdf(_) => unreachable!(),
                 Content::Unsupported => {
                     ui.label("Preview unavailable for this file format.");
                 }
@@ -461,6 +690,10 @@ impl App {
             });
     }
     fn switch(&mut self, i: usize) {
+        self.rotation = None;
+        if self.tab == 6 && !self.restore.busy() {
+            self.restore = Default::default();
+        }
         self.tab = i;
         self.confirm = false;
         self.removing = None;
@@ -472,6 +705,9 @@ impl App {
         self.fresh = false;
         self.confirm = false;
         self.setup = Default::default();
+        self.keep = 0;
+        self.note.clear();
+        self.interval = 0;
         self.job = job;
         self.files.clear();
         self.checks.clear();
@@ -572,9 +808,7 @@ impl App {
             let p = schedule.plans[i].clone();
             match a {
                 0 => {
-                    self.load_job(p.job);
-                    self.interval = p.interval;
-                    self.switch(1);
+                    self.edit_plan(p);
                 }
                 1 => self.run_plan(i, ui.ctx()),
                 2 => {
@@ -634,6 +868,18 @@ impl App {
         };
         self.task = None;
         self.notice = match result {
+            Ok(Done::Rekey(schedule, result)) => {
+                self.schedule = Some(schedule);
+                match result {
+                    Ok(job) => {
+                        self.load_job(job);
+                        "Plan switched. Keep your old identity and original archives.".into()
+                    }
+                    Err(e) => {
+                        format!("Plan unchanged. Check the destination for partial copies. {e:#}")
+                    }
+                }
+            }
             Ok(Done::Trial) => "Trial verified. Temporary backup removed.".into(),
             Ok(Done::Installed(job, trial)) => {
                 self.load_job(job);
@@ -693,6 +939,10 @@ impl App {
         };
     }
     fn keys(&mut self, ui: &mut Ui) {
+        self.rotate_panel(ui);
+        if self.task.is_some() {
+            return;
+        }
         ui.heading("Recovery checks");
         ui.label("Compare your offline identity with the selected key, or test several snapshots without exporting files.");
         if let Some(fp) = &self.fingerprint {
@@ -852,13 +1102,14 @@ impl App {
                 let len = range.len().max(1);
                 for (row, i) in range.enumerate() {
                     let (name, size) = &self.files[self.matches[i]];
+                    let mut restore = false;
                     let mut export = false;
                     let mut preview = false;
                     ui.horizontal(|ui| {
                         let p = ((t - 0.12 * row as f32 / len as f32) / 0.17).clamp(0., 1.);
                         ui.multiply_opacity(1. - 0.65 * (1. - p).powi(3));
                         ui.add_sized(
-                            [(ui.available_width() - 300.).max(60.), 30.],
+                            [(ui.available_width() - 390.).max(60.), 30.],
                             egui::Label::new(name).truncate().halign(egui::Align::LEFT),
                         )
                         .on_hover_text(name);
@@ -876,7 +1127,17 @@ impl App {
                             .on_disabled_hover_text("Preview limit is 8 MiB")
                             .clicked();
                         export = ui.button("Export…").clicked();
+                        restore = ui
+                            .button("Restore…")
+                            .on_hover_text("Review this file for server recovery")
+                            .clicked();
                     });
+                    if restore {
+                        let path = name.clone();
+                        self.switch(6);
+                        self.restore.focus(path);
+                        break;
+                    }
                     if preview {
                         let key = self.job.key.clone();
                         let name = name.clone();
@@ -1049,6 +1310,20 @@ impl App {
             self.rows.clear();
             self.address = "/".into();
         }
+        if old.profile != self.job.profile {
+            self.note.clear();
+            self.keep = 0;
+            self.interval = 0;
+            if let Some(plan) = self
+                .schedule
+                .as_ref()
+                .and_then(|s| s.plans.iter().find(|p| p.job.profile == self.job.profile))
+            {
+                self.note = plan.note.clone();
+                self.keep = plan.keep;
+                self.interval = plan.interval;
+            }
+        }
         if self.fresh {
             let before = self.setup.clone();
             self.connect(ui);
@@ -1056,6 +1331,24 @@ impl App {
                 self.confirm = false;
             }
             return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Node note");
+            ui.add(egui::TextEdit::singleline(&mut self.note).char_limit(100));
+            let mut cleanup = self.keep > 0;
+            if ui
+                .checkbox(&mut cleanup, "Auto-delete old backups")
+                .changed()
+            {
+                self.keep = if cleanup { 10 } else { 0 };
+            }
+            if cleanup {
+                ui.label("Keep");
+                ui.add(egui::DragValue::new(&mut self.keep).range(2..=365));
+            }
+        });
+        if self.keep > 0 {
+            ui.weak("Deletes older tracked copies after a successful plan run. Untracked files are kept.");
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Schedule");
@@ -1091,16 +1384,19 @@ impl App {
             {
                 let save = (|| -> Result<()> {
                     self.job.validate()?;
-                    let p = Plan::new(self.job.clone(), self.interval)?;
+                    let mut p = Plan::new(self.job.clone(), self.interval)?;
+                    p.note = self.note.clone();
+                    p.keep = self.keep;
                     let schedule = self.schedule.as_mut().unwrap();
                     let mut next = schedule.plans.clone();
                     if let Some(old) = next.iter_mut().find(|old| old.job.profile == p.job.profile)
                     {
                         let mut updated = p;
-                        if old.job == updated.job
+                        if old.job.folder == updated.job.folder
                             && old.recipient == updated.recipient
-                            && old.profile_hash == updated.profile_hash
                         {
+                            updated.events = old.events.clone();
+                            updated.history = old.history.clone();
                             updated.latest = old.latest.clone();
                             updated.last = old.last;
                         }
@@ -1154,7 +1450,15 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.theme(ctx);
         self.poll();
+        if (self.task.is_some() || self.restore.busy() || self.sources.busy())
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notice = "Wait for the current operation before exiting.".into();
+        }
         if self.task.is_none()
+            && !self.restore.busy()
+            && !self.sources.busy()
             && !self.paused
             && let Some(s) = &self.schedule
         {
@@ -1209,6 +1513,15 @@ impl eframe::App for App {
             ui.add_enabled_ui(self.task.is_none(),|ui|{
                 self.reveal_row(ui,0);
                 if self.preview.is_some(){self.preview_panel(ui);return}
+                if self.tab==7{self.overview(ui);return}
+                if self.tab==5{self.sources.show(ui,&self.job);return}
+                if self.tab==6{egui::ScrollArea::vertical().id_salt("restore-page").show(ui,|ui|{
+                    ui.add_enabled_ui(!self.restore.busy(),|ui|{
+                        choice(ui,"Choose snapshot",&mut self.archive,||FileDialog::new().add_filter("Encrypted snapshot",&["age"]).pick_file()).then(||self.files.clear());
+                        if ui.button("Server and key settings").clicked(){self.switch(1);}
+                    });
+                    self.restore.show(ui,&self.job,&self.archive);});return
+                }
                 if self.tab==3{self.remote(ui);return}
                 if self.tab==4{self.plans(ui);return}
                 if choice(ui,"Choose age identity",&mut self.job.key,||FileDialog::new().pick_file()){self.confirm=false;self.files.clear();self.checks.clear();self.notice.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));}
@@ -1219,19 +1532,32 @@ impl eframe::App for App {
                             Err(e)=>self.notice=e.to_string()
                         }
                     }
-                    self.keys(ui);
+                    egui::ScrollArea::vertical().show(ui,|ui|self.keys(ui));
                 }
             });
         });
     }
 }
 pub fn open() -> Result<()> {
+    let logo = crate::documents::svg(include_str!("../../ui/mark.svg"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960., 660.])
+            .with_icon(egui::IconData {
+                width: logo.width(),
+                height: logo.height(),
+                rgba: logo.into_raw(),
+            })
+            .with_inner_size([1000., 720.])
             .with_min_inner_size([650., 440.]),
         ..Default::default()
     };
-    eframe::run_native("Veyra", options, Box::new(|_| Ok(Box::<App>::default())))
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    eframe::run_native(
+        "Veyra",
+        options,
+        Box::new(|cc| {
+            crate::tray::install(cc);
+            Ok(Box::<App>::default())
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
