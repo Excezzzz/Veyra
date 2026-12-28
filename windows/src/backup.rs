@@ -320,10 +320,10 @@ impl Job {
             drop(stdin);
             let mut bytes = Vec::new();
             (&mut stdout)
-                .take(store::LIMIT + 10)
+                .take(crate::browse::LIVE_LIMIT + 10)
                 .read_to_end(&mut bytes)?;
             ensure!(
-                bytes.len() as u64 <= store::LIMIT + 9,
+                bytes.len() as u64 <= crate::browse::LIVE_LIMIT + 9,
                 crate::locale::tr("Response too large", "Слишком большой ответ")
             );
             Ok(bytes)
@@ -350,8 +350,8 @@ impl Job {
         ensure!(
             status.code() != Some(42),
             crate::locale::tr(
-                "Limit of 8 MiB or 20,000 entries exceeded",
-                "Превышено ограничение в 8 МиБ или 20 000 записей"
+                "Limit of 32 MiB or 20,000 entries exceeded",
+                "Превышено ограничение в 32 МиБ или 20 000 записей"
             )
         );
         ensure!(

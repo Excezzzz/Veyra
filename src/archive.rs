@@ -165,6 +165,16 @@ fn index<R: Read>(source: R) -> io::Result<(Data, Vec<Entry>)> {
         if total > limit {
             return Err(io::Error::other("size"));
         }
+        #[cfg(windows)]
+        {
+            let buffer = data.get_mut();
+            if total as usize > buffer.capacity() {
+                let target = total.next_multiple_of(16 << 20).min(limit) as usize;
+                buffer
+                    .try_reserve_exact(target - buffer.len())
+                    .map_err(io::Error::other)?;
+            }
+        }
         data.write_all(&buf[..n])?;
     }
     data.rewind()?;
@@ -445,18 +455,32 @@ impl Session {
         }
         let mut buf = vec![0; (e.bytes - pos).min(STEP + 3) as usize];
         self.data.read_exact_at(&mut buf, e.start + pos)?;
-        #[cfg(unix)]
         if page == 0 && buf.starts_with(b"SQLite format 3\0") {
             if e.bytes > space()? {
                 return Err(io::Error::other("memory"));
             }
-            let mut temp = tempfile::NamedTempFile::new_in("/dev/shm")?;
-            self.copy(e, temp.as_file_mut())?;
+            #[cfg(unix)]
+            let temp = {
+                let mut temp = tempfile::NamedTempFile::new_in("/dev/shm")?;
+                self.copy(e, temp.as_file_mut())?;
+                temp
+            };
             let tables = || -> rusqlite::Result<Vec<String>> {
+                #[cfg(unix)]
                 let db = rusqlite::Connection::open_with_flags(
                     temp.path(),
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                 )?;
+                #[cfg(windows)]
+                let db = {
+                    let mut db = rusqlite::Connection::open_in_memory()?;
+                    let bytes =
+                        &self.data.get_ref()[e.start as usize..(e.start + e.bytes) as usize];
+                    db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), true)?;
+                    let start = std::time::Instant::now();
+                    db.progress_handler(20000, Some(move || start.elapsed().as_secs() >= 5))?;
+                    db
+                };
                 db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON")?;
                 let mut stmt=db.prepare("SELECT substr(coalesce(sql,name),1,4096) FROM sqlite_schema WHERE type IN ('table','index','view') ORDER BY type DESC,name LIMIT 257")?;
                 stmt.query_map([], |r| r.get(0))?.collect()

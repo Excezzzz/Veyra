@@ -31,7 +31,18 @@ impl MemoryRead for Data {
     }
 }
 pub fn space() -> io::Result<u64> {
-    Ok(512 << 20)
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(memory_budget(status.ullAvailPhys, status.ullAvailPageFile))
+}
+fn memory_budget(available: u64, commit: u64) -> u64 {
+    available.min(commit).saturating_sub(512 << 20).min(3 << 30)
 }
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("Veyra")
@@ -240,7 +251,7 @@ pub fn online() -> bool {
 }
 static BUSY: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
-fn scheduled(all: bool) -> Result<()> {
+pub fn scheduled(all: bool) -> Result<()> {
     ensure!(!BUSY.swap(true, Ordering::AcqRel), "Already running");
     let result = (|| -> Result<()> {
         let _guard = SAVE.lock().unwrap();
@@ -264,11 +275,8 @@ fn scheduled(all: bool) -> Result<()> {
 pub fn request(mode: &str) -> Response<Value> {
     let flag = config().join("enabled");
     match mode {
-        "on" => fs::write(&flag, []).map_err(|e| e.to_string())?,
-        "off" => {
-            if flag.exists() {
-                fs::remove_file(&flag).map_err(|e| e.to_string())?
-            }
+        "on" | "off" => {
+            crate::task::configure(&config(), mode == "on").map_err(|e| e.to_string())?
         }
         "now" => scheduled(true).map_err(|e| e.to_string())?,
         "status" => {}
@@ -281,14 +289,40 @@ pub fn request(mode: &str) -> Response<Value> {
             .is_ok_and(|(_, _, ip, _)| p.job.source(ip).is_ok())
     });
     Ok(
-        json!({"enabled":flag.exists(),"running":flag.exists(),"syncing":BUSY.load(Ordering::Acquire),"failed":FAILED.load(Ordering::Acquire),"vpn":vpn.is_some(),"tunnel":{"name":vpn.map(|p|&p.job.adapter)}}),
+        json!({"enabled":flag.exists(),"running":flag.exists()&&crate::task::active(&config()),"syncing":BUSY.load(Ordering::Acquire),"failed":FAILED.load(Ordering::Acquire),"vpn":vpn.is_some(),"tunnel":{"name":vpn.map(|p|&p.job.adapter)}}),
     )
+}
+pub fn relaunch() -> Result<()> {
+    ensure!(!BUSY.load(Ordering::Acquire), "Wait for backup to finish");
+    std::process::Command::new(std::env::current_exe()?)
+        .arg("--relaunch")
+        .spawn()?;
+    Ok(())
 }
 pub fn start() {
     crate::locale::init();
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1)
+    }
+}
+pub fn background_tick() -> Result<()> {
+    if !crate::task::allowed(&config()) {
+        return Ok(());
+    }
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(config().join("window.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {
+            lock.unlock()?;
+            scheduled(false)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 fn run() -> Result<()> {
@@ -299,7 +333,24 @@ fn run() -> Result<()> {
         .read(true)
         .write(true)
         .open(config().join("window.lock"))?;
-    lock.try_lock()?;
+    let waiting = std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--relaunch");
+    let start = std::time::Instant::now();
+    while let Err(e) = lock.try_lock() {
+        if waiting
+            && start.elapsed().as_secs() < 10
+            && matches!(e, std::fs::TryLockError::WouldBlock)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
+        if matches!(e, std::fs::TryLockError::WouldBlock) {
+            crate::tray::activate();
+            return Ok(());
+        }
+        return Err(e.into());
+    }
     std::thread::spawn(|| {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(30));

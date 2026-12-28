@@ -1,4 +1,5 @@
-use crate::{privacy, store};
+pub const LIVE_LIMIT: u64 = 32 << 20;
+use crate::privacy;
 use anyhow::{Result, ensure};
 use std::io::Cursor;
 
@@ -67,8 +68,8 @@ pub struct Preview {
 impl Preview {
     pub fn new(name: String, bytes: Vec<u8>) -> Result<Self> {
         ensure!(
-            bytes.len() as u64 <= store::LIMIT,
-            crate::locale::tr("Preview limit is 8 MiB", "Лимит просмотра 8 МиБ")
+            bytes.len() as u64 <= crate::browse::LIVE_LIMIT,
+            crate::locale::tr("Preview limit is 32 MiB", "Лимит просмотра 32 МиБ")
         );
         let mut masked = privacy::requires_reveal(&name);
         let content = if matches!(
@@ -181,7 +182,7 @@ if stat.S_ISDIR(s.st_mode):
                 if len(rows)>20000:sys.exit(42)
     data=b"D"+json.dumps(rows,ensure_ascii=False).encode()
 elif stat.S_ISREG(s.st_mode) and s.st_nlink==1:
-    if s.st_size>8388608:sys.exit(42)
+    if s.st_size>33554432:sys.exit(42)
     data=b"F"+os.read(fd,s.st_size+1)
     if len(data)!=s.st_size+1 or os.fstat(fd).st_ctime_ns!=s.st_ctime_ns:sys.exit(1)
 else:sys.exit(1)

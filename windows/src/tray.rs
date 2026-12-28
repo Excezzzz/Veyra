@@ -12,6 +12,16 @@ use windows_sys::{
     core::w,
 };
 
+// A second launch only requests that the existing desktop come forward.
+static ACTIVATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn activate() {
+    unsafe {
+        let msg = RegisterWindowMessageW(w!("Veyra.Activate.1"));
+        if msg != 0 {
+            PostMessageW(HWND_BROADCAST, msg, 0, 0);
+        }
+    }
+}
 const CALLBACK: u32 = WM_APP + 0x561;
 const ICON_ID: u32 = 1;
 const SHOW: i32 = 1;
@@ -30,6 +40,10 @@ pub fn install(window: &impl HasWindowHandle) -> bool {
     // The subclass stores only the broadcast message number. No Rust borrow
     // survives this call, including during reentrant popup menu callbacks.
     unsafe {
+        ACTIVATE.store(
+            RegisterWindowMessageW(w!("Veyra.Activate.1")),
+            std::sync::atomic::Ordering::Release,
+        );
         let restart = RegisterWindowMessageW(w!("TaskbarCreated"));
         if restart == 0
             || SetWindowSubclass(hwnd, Some(proc), CALLBACK as usize, restart as usize) == 0
@@ -151,6 +165,11 @@ unsafe extern "system" fn proc(
 ) -> LRESULT {
     unsafe {
         match msg {
+            _ if msg != 0 && msg == ACTIVATE.load(std::sync::atomic::Ordering::Acquire) => {
+                show(hwnd);
+                return 0;
+            }
+
             CALLBACK if wp == ICON_ID as usize => {
                 match lp as u32 {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => show(hwnd),

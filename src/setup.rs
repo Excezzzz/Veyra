@@ -920,14 +920,20 @@ impl Desk {
                                                 }
                                                 Ok(())
                                             }),
-                                            |s, _, _| {
+                                            |s, _, _cx| {
+                                                #[cfg(windows)]
+                                                match crate::native::relaunch() {
+                                                    Ok(()) => return _cx.quit(),
+                                                    Err(e) => {s.message=e.to_string();return}
+                                                }
                                                 #[cfg(unix)]
                                                 use std::os::unix::process::CommandExt;
                                                 #[cfg(unix)]
                                                 if let Ok(exe) = std::env::current_exe() {
                                                     let _ = Command::new(exe).exec();
                                                 }
-                                                s.message = "Restart Veyra manually".into();
+                                                #[cfg(unix)]
+                                                {s.message = "Restart Veyra manually".into();}
                                             },
                                         )
                                     },

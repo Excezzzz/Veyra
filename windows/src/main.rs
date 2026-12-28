@@ -20,6 +20,8 @@ mod restore;
 mod sources;
 mod store;
 #[cfg(windows)]
+mod task;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod ui;
@@ -37,17 +39,9 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         #[cfg(windows)]
-        [op] if op == std::path::Path::new("--scheduled") => {
-            let mut schedule = plans::Schedule::open()?;
-            let mut failed = false;
-            for i in 0..schedule.plans.len() {
-                if schedule.plans[i].ready(plans::now()) && schedule.execute(i).is_err() {
-                    failed = true;
-                }
-            }
-            anyhow::ensure!(!failed, "Scheduled job failed");
-            Ok(())
-        }
+        [op] if op == std::path::Path::new("--scheduled") => native::scheduled(false),
+        #[cfg(windows)]
+        [op] if op == std::path::Path::new("--background") => native::background_tick(),
         #[cfg(windows)]
         [op, profile, user, adapter, key, folder] if op == std::path::Path::new("--backup") => {
             plans::Job {
@@ -84,7 +78,12 @@ fn run() -> anyhow::Result<()> {
 }
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
-    if std::env::args_os().len() == 1 {
+    if std::env::args_os().len() == 1
+        || (std::env::args_os().len() == 2
+            && std::env::args_os()
+                .nth(1)
+                .is_some_and(|s| s == "--relaunch"))
+    {
         native::start();
         return std::process::ExitCode::SUCCESS;
     }
