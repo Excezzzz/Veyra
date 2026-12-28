@@ -1,0 +1,13 @@
+[Unit]
+Description=Veyra — background VPN backup scheduler
+
+[Service]
+ExecStart=%h/.local/bin/statusnik-sync
+Restart=on-failure
+RestartSec=20
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=default.target

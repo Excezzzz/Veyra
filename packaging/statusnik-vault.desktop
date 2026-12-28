@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Veyra
+Name[ru]=Veyra — Резервные копии
+Exec=statusnik-vault
+Icon=veyra
+StartupWMClass=statusnik-vault
+Terminal=false
+Categories=Utility;Archiving;

@@ -1,0 +1,10 @@
+[Unit]
+Description=Pull and verify encrypted VPS backups on schedule
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/statusnik-backup scheduled
+UMask=0077
+Nice=10
+TimeoutStartSec=3h
+NoNewPrivileges=yes

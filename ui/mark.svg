@@ -1,0 +1,5 @@
+<svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <style>@media (prefers-color-scheme:light){#v{fill:#000000}#tick{fill:#505050}}</style>
+  <path id="v" d="M14 27H39L64 81L89 27H114L77 104H51Z" fill="#ffffff"/>
+  <path id="tick" d="M47 27H81L64 64Z" fill="#999999"/>
+</svg>
