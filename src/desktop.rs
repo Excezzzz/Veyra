@@ -148,7 +148,9 @@ struct Motion {
     rail: std::rc::Rc<RailMarker>,
     modes: [Option<(std::time::Instant,f32)>;2],
     chart_selector: [Option<(std::time::Instant, f32)>; 2],
-    tab: Option<(std::time::Instant, [f32; 3])>,
+    tab: Option<(std::time::Instant, [f32; 4])>,
+    summary: Option<(usize, bool, bool, bool)>,
+    summary_start: Option<std::time::Instant>,
     rows: Option<std::time::Instant>,
     folds: BTreeMap<usize, Fold>,
     totals: Option<std::time::Instant>,
@@ -168,6 +170,9 @@ impl Fold {
         let t = ease(self.start.elapsed().as_secs_f32() * speed / 0.22);
         self.from + (u8::from(open) as f32 - self.from) * t
     }
+}
+fn revealed_share(offset: f32, share: f32, progress: f32) -> f32 {
+    (progress - offset).clamp(0., share)
 }
 fn ease(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
@@ -238,7 +243,7 @@ fn mix(light: u32, dark: u32, t: f32) -> u32 {
     };
     channel(16) | channel(8) | channel(0)
 }
-fn tab_weights(index: usize, from: [f32; 3], progress: f32) -> [f32; 3] {
+fn tab_weights(index: usize, from: [f32; 4], progress: f32) -> [f32; 4] {
     std::array::from_fn(|i| from[i] + (u8::from(index == i) as f32 - from[i]) * ease(progress))
 }
 impl Motion {
@@ -249,8 +254,8 @@ impl Motion {
             from+(goal-from)*t*t*(3.-2.*t)
         })
     }
-    fn weights(&self, index: usize, speed: f32) -> [f32; 3] {
-        let (from, t) = self.tab.map_or(([0.; 3], 1.), |(start, from)| {
+    fn weights(&self, index: usize, speed: f32) -> [f32; 4] {
+        let (from, t) = self.tab.map_or(([0.; 4], 1.), |(start, from)| {
             (from, start.elapsed().as_secs_f32() * speed / 0.2)
         });
         tab_weights(index, from, t)
@@ -297,6 +302,7 @@ impl Motion {
             active |= entry.is_some();
         }
         for (start, ms) in [
+            (&mut self.summary_start, 390),
             (&mut self.rows, 290),
             (&mut self.totals, 400),
             (&mut self.chart, 360),
@@ -4192,6 +4198,10 @@ impl Desk {
                 );
             }
         } else {
+            let ms = self.motion.summary_start.map_or(390., |start| {
+                start.elapsed().as_secs_f32() * 1000. * self.prefs.speed()
+            });
+            let progress = ease(ms / 320.);
             let total: u64 = self.buckets.iter().map(|b| b.1).sum();
             right = right
                 .child(
@@ -4208,7 +4218,7 @@ impl Desk {
                             "{} {}   ·   {}",
                             self.buckets.iter().map(|b| b.0).sum::<usize>(),
                             self.tr("files", "файлов"),
-                            bytes(total)
+                            sized(total, progress)
                         ))),
                 )
                 .child(
@@ -4226,16 +4236,11 @@ impl Desk {
                 );
             let mut list = col().p_3().gap_1();
             let buckets = self.buckets;
-            let colors = if self.dark {
-                [
-                    0xffffff, 0xbfbfbf, 0x939393, 0xdddddd, 0xababab, 0x828282, 0x666666,
-                ]
-            } else {
-                [
-                    0x202020, 0x505050, 0x737373, 0x373737, 0x636363, 0x868686, 0x999999,
-                ]
-            };
-            let mut stripe = row().h(px(7.)).gap_0().overflow_hidden().rounded_sm();
+            let dark = [0xffffff, 0xbfbfbf, 0x939393, 0xdddddd, 0xababab, 0x828282, 0x666666];
+            let light = [0x202020, 0x505050, 0x737373, 0x373737, 0x636363, 0x868686, 0x999999];
+            let colors = std::array::from_fn::<_, 7, _>(|i| self.tone(dark[i], light[i]));
+            let mut offset = 0.;
+            let mut stripe = row().bg(rgb(self.line())).h(px(7.)).gap_0().overflow_hidden().rounded_sm();
             let mut legend = col().gap_1();
             for (i, (count, n)) in buckets.into_iter().enumerate().filter(|(_, b)| b.0 > 0) {
                 let label = [
@@ -4247,20 +4252,25 @@ impl Desk {
                     self.tr("Archives", "Архивы"),
                     self.tr("Other", "Прочее"),
                 ][i];
+                let share = n as f32 / total.max(1) as f32;
+                let visible = revealed_share(offset, share, progress);
+                offset += share;
+                let reveal = wave(ms, i, 7, 95., 230.);
                 stripe = stripe.child(
                     div()
                         .h_full()
-                        .w(relative(n as f32 / total.max(1) as f32))
+                        .w(relative(visible))
                         .bg(rgb(colors[i])),
                 );
                 let part = 100. * n as f64 / total.max(1) as f64;
                 legend = legend.child(
                     row()
+                        .opacity(0.35 + 0.65 * reveal)
                         .py_1()
                         .child(div().size(px(8.)).rounded_sm().bg(rgb(colors[i])))
                         .child(div().flex_1().text_size(rems(0.82)).child(label))
                         .child(self.muted(count.to_string()).w(relative(0.18)).text_right())
-                        .child(self.muted(bytes(n)).w(rems(5.5)).text_right())
+                        .child(self.muted(sized(n, reveal)).w(rems(5.5)).text_right())
                         .when(!narrow, |r| {
                             r.child(self.muted(format!("{part:.1}%")).w(rems(4.5)).text_right())
                         }),
@@ -4312,11 +4322,13 @@ impl Desk {
                 .largest
                 .first()
                 .map_or(1, |&i| self.files[i].bytes.max(1));
-            for &i in &self.largest {
+            for (rank, &i) in self.largest.iter().enumerate() {
+                let fill = wave(ms, rank, self.largest.len(), 115., 275.);
                 let f = &self.files[i];
                 let full = f.name.clone();
                 list = list.child(
                     row()
+                        .opacity(0.42 + 0.58 * fill)
                         .id(("large", i))
                         .tooltip(move |w, cx| {
                             gpui_component::tooltip::Tooltip::new(full.clone()).build(w, cx)
@@ -4359,11 +4371,11 @@ impl Desk {
                                             .rounded_full()
                                             .bg(rgb(self.accent()))
                                             .h_full()
-                                            .w(relative(f.bytes as f32 / peak as f32)),
+                                            .w(relative(fill * f.bytes as f32 / peak as f32)),
                                     ),
                             )
                         })
-                        .child(self.muted(bytes(f.bytes)).text_right().w(rems(5.5)))
+                        .child(self.muted(sized(f.bytes, fill)).text_right().w(rems(5.5)))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if !s.busy {
                                 s.show(i, w, cx);
@@ -4657,6 +4669,8 @@ impl Desk {
                         cx,
                         |s, w, cx| {
                             s.prefs = Prefs {
+                                auto_updates: s.prefs.auto_updates,
+                                auto_install: s.prefs.auto_install,
                                 comments: std::mem::take(&mut s.prefs.comments),
                                 stars: std::mem::take(&mut s.prefs.stars),
                                 places: std::mem::take(&mut s.prefs.places),
@@ -4861,8 +4875,20 @@ impl Desk {
             update::State::Ready(_) => self.tr("Downloaded and verified", "Обновление скачано, подпись проверена"),
             update::State::Failed => self.tr("Update failed. Check your connection, curl and OpenSSH.", "Ошибка обновления. Проверьте сеть, curl и OpenSSH."),
         };
-        let appearance = appearance
+        let update_page = col()
+            .flex_shrink_0()
+            .text_size(rems(0.91))
             .child(group(self.tr("Updates", "Обновления")))
+            .child(row().gap_3().flex_wrap().min_h(rems(3.25))
+                .child(self.muted(format!("Veyra {} · {updates}", env!("CARGO_PKG_VERSION"))).flex_1())
+                .when(matches!(self.updates, update::State::Ready(_)), |r| {
+                    r.child(self.btn("show-update", self.tr("Show file", "Показать файл"), I::Folder, false, cx,
+                        |s, _, cx| if let update::State::Ready(path) = &s.updates { cx.reveal_path(path); }))
+                })
+                .when(!matches!(self.updates, update::State::Checking), |r| {
+                    r.child(self.btn("check-update", self.tr("Check now", "Проверить"), I::RefreshCw, false, cx,
+                        |s, _, cx| s.check_updates(true, cx)))
+                }))
             .child(option(self.tr("Download signed updates from GitHub", "Скачивать подписанные обновления с GitHub"))
                 .child(Switch::new("auto-updates")
                     .accessibility_label(self.tr("Automatic downloads", "Автозагрузка обновлений"))
@@ -4874,21 +4900,11 @@ impl Desk {
                         if *on { s.check_updates(false, cx); }
                         cx.notify();
                     }))))
-            .when(p.auto_updates, |r| r.child(toggle(
+            .when(p.auto_updates, |r| r.child(self.enter(toggle(
                 "install-updates",
                 self.tr("Install automatically on next launch", "Устанавливать при следующем запуске"),
                 p.auto_install, |p, v| p.auto_install = v,
-            )))
-            .child(row().gap_3().min_h(rems(3.25))
-                .child(self.muted(format!("Veyra {} · {updates}", env!("CARGO_PKG_VERSION"))).flex_1())
-                .when(matches!(self.updates, update::State::Ready(_)), |r| {
-                    r.child(self.btn("show-update", self.tr("Show file", "Показать файл"), I::Folder, false, cx,
-                        |s, _, cx| if let update::State::Ready(path) = &s.updates { cx.reveal_path(path); }))
-                })
-                .when(!matches!(self.updates, update::State::Checking), |r| {
-                    r.child(self.btn("check-update", self.tr("Check now", "Проверить"), I::Download, false, cx,
-                        |s, _, cx| s.check_updates(true, cx)))
-                }));
+            ), ("install-setting", 0))));
         let sync_switch = Switch::new("auto")
             .checked(enabled)
             .color(rgb(self.accent()))
@@ -4918,6 +4934,7 @@ impl Desk {
                     (I::Server, self.tr("Servers", "Серверы")),
                     (I::Folder, self.tr("Storage", "Хранилище")),
                     (I::Monitor, self.tr("Appearance", "Интерфейс")),
+                    (I::CloudDownload, self.tr("Updates", "Обновления")),
                 ]
                 .into_iter()
                 .enumerate()
@@ -4954,7 +4971,7 @@ impl Desk {
                 }),
             )
             .on_children_prepainted(move |bounds, _, _| {
-                if bounds.len() < 3 {
+                if bounds.len() < weights.len() {
                     return;
                 }
                 let mut x = px(0.);
@@ -5042,6 +5059,7 @@ impl Desk {
         let content = match self.settings_section {
             1 => workspace,
             2 => appearance,
+            3 => update_page,
             _ => service,
         };
         let body = col()
@@ -5640,6 +5658,14 @@ impl Render for Desk {
                 });
             })
             .detach();
+        }
+        // Keep the reveal continuous while the search text changes.
+        let summary = (self.page == Files && self.selected.is_none() && !self.rows.is_empty())
+            .then_some((self.epoch, self.query.is_empty(), self.scoped_search, self.changes));
+        if summary != self.motion.summary || !self.prefs.motion {
+            self.motion.summary = summary;
+            self.motion.summary_start = (self.prefs.motion && summary.is_some())
+                .then(std::time::Instant::now);
         }
         self.motion
             .tick(&self.prefs, self.page == Home, self.dark, w);

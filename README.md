@@ -27,7 +27,7 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 ## Updates
 
-In **Settings → Appearance → Updates**, choose **Check now** or enable automatic downloads. Enable **Install automatically on next launch** to apply verified updates after exiting the tray. Veyra defers installation while a backup is running.
+In **Settings → Updates**, choose **Check now** or enable automatic downloads. Enable **Install automatically on next launch** to apply verified updates after exiting the tray. Veyra defers installation while a backup is running.
 
 ## Find a file
 

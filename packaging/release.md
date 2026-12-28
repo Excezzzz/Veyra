@@ -35,7 +35,7 @@ systemctl --user daemon-reload
 
 ## Upgrade
 
-To update the user installation automatically, enable both switches in **Settings → Appearance → Updates**. Quit from the tray and reopen Veyra after the download. This updates the binaries in ~/.local/bin. Use your package manager to update the system copy in /usr/lib/veyra.
+To update the user installation automatically, enable both switches in **Settings → Updates**. Quit from the tray and reopen Veyra after the download. This updates the binaries in ~/.local/bin. Use your package manager to update the system copy in /usr/lib/veyra.
 
 ### Manual upgrade
 
