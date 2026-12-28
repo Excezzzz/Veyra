@@ -24,7 +24,7 @@ SOURCE = ASSETS + (
     "worker/.gitignore", ".gitignore", "packaging/zbus.sha256", "packaging/manifest.py", "packaging/isolate.sh",
     "windows/build.rs", "windows/worker.sha256", "windows/src/connect.rs", "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs", "windows/src/browse.rs", "windows/src/documents.rs", "windows/src/history.rs", "windows/src/restore.rs", "windows/src/sources.rs", "windows/src/tray.rs", "windows/src/batch.rs", "windows/src/locale.rs", "windows/src/motion.rs", "windows/src/native.rs", "windows/src/task.rs", "windows/src/plans.rs", "src/privacy.rs",
     "packaging/release-wsl.rs", "Cargo.lock", "Cargo.toml", "build.sh", "packaging/release.py",
-    "src/archive.rs", "src/bin/statusnik-sync.rs", "src/catalog.rs",
+    "src/archive.rs", "src/spool.rs", "src/update.rs", "src/bin/statusnik-sync.rs", "src/catalog.rs",
     "src/live.rs", "src/document.rs", "src/media.rs", "src/tray.rs", "src/places.rs", "src/recovery.rs", "src/explorer.rs", "src/desktop.rs", "src/main.rs", "src/nodes.rs", "src/sync.rs", "src/setup.rs", "src/schedule.rs",
     "worker/Cargo.lock", "worker/Cargo.toml", "worker/build.sh",
     "worker/src/filter.rs", "worker/src/main.rs", "worker/src/onboard.rs", "worker/src/presets.rs", "worker/src/remote.rs",
@@ -92,7 +92,7 @@ def deb(tmp, out, version, glibc):
 Version: {version}-1
 Architecture: amd64
 Maintainer: Veyra <maintainer@example.invalid>
-Depends: libc6 (>= {glibc}), libgcc-s1, libsqlite3-0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, systemd, dbus-user-session, fonts-dejavu-core, openssh-client, iproute2, coreutils, age
+Depends: libc6 (>= {glibc}), libgcc-s1, libsqlite3-0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, systemd, dbus-user-session, fonts-dejavu-core, openssh-client, iproute2, coreutils, age, curl, ca-certificates
 Suggests: bubblewrap, poppler-utils, libarchive-tools, librsvg2-bin
 Description: Veyra encrypted backup tools for user sessions
  See /usr/lib/veyra/packaging/release.md for per-user setup.
@@ -119,7 +119,7 @@ Summary: Veyra encrypted backup tools for user sessions
 License: AGPL-3.0-only
 BuildArch: x86_64
 Requires: glibc >= {glibc}
-Requires: systemd dbus-daemon dejavu-sans-fonts openssh-clients iproute coreutils age vulkan-loader libwayland-client libxkbcommon-x11 libxcb sqlite-libs
+Requires: systemd dbus-daemon dejavu-sans-fonts openssh-clients iproute coreutils age curl ca-certificates vulkan-loader libwayland-client libxkbcommon-x11 libxcb sqlite-libs
 
 %description
 See /usr/lib/veyra/packaging/release.md for per-user setup.

@@ -6,16 +6,17 @@ use std::process::{Command, Stdio};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, Write},
+    io::{self, Read, Write},
     path::{Component, Path},
 };
 
 #[cfg(unix)]
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
-#[cfg(unix)]
-type Data = File;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[path = "spool.rs"]
+mod spool;
 #[cfg(windows)]
-pub(crate) use crate::native::{Data, MemoryRead, home, root, safeguards, scan, space};
+pub(crate) use crate::native::{home, root, safeguards, scan, space};
+use spool::Data;
 pub type Result<T> = std::result::Result<T, String>;
 #[path = "nodes.rs"]
 pub mod nodes;
@@ -148,39 +149,12 @@ pub(crate) fn space() -> io::Result<u64> {
     Ok(archive_budget(v.f_bavail.saturating_mul(v.f_frsize)))
 }
 fn index<R: Read>(source: R) -> io::Result<(Data, Vec<Entry>)> {
-    #[cfg(unix)]
-    let mut data = tempfile::tempfile_in("/dev/shm")?;
-    #[cfg(windows)]
-    let mut data = Data::default();
-    let limit = space()?;
-    let mut decoder =
+    let decoder =
         flate2::read::MultiGzDecoder::new(io::BufReader::with_capacity(256 * 1024, source));
-    let mut buf = vec![0; 256 * 1024];
-    let mut total = 0;
-    loop {
-        let n = decoder.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        total += n as u64;
-        if total > limit {
-            return Err(io::Error::other("size"));
-        }
-        #[cfg(windows)]
-        {
-            let buffer = data.get_mut();
-            if total as usize > buffer.capacity() {
-                let target = total.next_multiple_of(16 << 20).min(limit) as usize;
-                buffer
-                    .try_reserve_exact(target - buffer.len())
-                    .map_err(io::Error::other)?;
-            }
-        }
-        data.write_all(&buf[..n])?;
-    }
-    data.rewind()?;
+    let data = Data::from_stream(decoder)?;
+    let total = data.len;
     let mut files: BTreeMap<String, Entry> = BTreeMap::new();
-    let mut archive = tar::Archive::new(&mut data);
+    let mut archive = tar::Archive::new(data.reader(0));
     for item in archive.entries_with_seek()? {
         let item = item?;
         #[cfg(windows)]
@@ -267,15 +241,8 @@ impl Session {
         if len > space()? {
             return Err(io::Error::other("memory"));
         }
-        #[cfg(unix)]
-        let mut data = tempfile::tempfile_in("/dev/shm")?;
-        #[cfg(windows)]
-        let mut data = Data::default();
-        data.write_all(bytes)?;
+        let data = Data::from_stream(bytes)?;
         Ok(Self {
-            #[cfg(unix)]
-            stamp: stamp(&data.metadata()?),
-            #[cfg(windows)]
             stamp: (0, 0, 0, 0),
             data,
             info: CopyInfo {
@@ -336,19 +303,12 @@ impl Session {
         self.data.read_exact_at(&mut b[..n], e.start)
     }
     #[allow(dead_code)]
-    #[cfg(unix)]
-    pub fn reader(&self, e: &Entry) -> io::Result<impl Read> {
-        let mut f = self.data.try_clone()?;
-        f.seek(io::SeekFrom::Start(e.start))?;
-        Ok(f.take(e.bytes))
+    pub fn reader(&self, e: &Entry) -> io::Result<impl Read + '_> {
+        Ok(self.data.reader(e.start).take(e.bytes))
     }
     #[cfg(unix)]
     pub fn path(&self) -> PathBuf {
         folder(&self.info.host).join(format!("{}-{}.tar.gz.age", self.info.host, self.info.date))
-    }
-    #[cfg(windows)]
-    pub fn reader(&self, e: &Entry) -> io::Result<impl Read + '_> {
-        Ok(&self.data.get_ref()[e.start as usize..(e.start + e.bytes) as usize])
     }
     #[cfg(windows)]
     pub fn open(host: &str, date: &str) -> Result<Self> {
@@ -360,7 +320,7 @@ impl Session {
             .decrypt(std::iter::once(&key as &dyn age::Identity))
             .map_err(|_| "Wrong identity")?;
         let (data, files) =
-            index(source).map_err(|_| "Invalid archive or memory limit exceeded")?;
+            index(source).map_err(|_| "Invalid archive or insufficient temporary disk space")?;
         if files.iter().any(|e| !crate::native::safe_name(&e.name)) {
             return Err("Unsafe Windows filename".into());
         }
@@ -429,7 +389,8 @@ impl Session {
         if !child.wait().is_ok_and(|s| s.success()) {
             return Err("Не удалось расшифровать архив. Проверьте ключ и свободную память.".into());
         }
-        let (data, files) = result.map_err(|_| "Архив повреждён или превышает лимит памяти")?;
+        let (data, files) =
+            result.map_err(|_| "Архив повреждён или не хватает места для временного файла")?;
         Ok(Self {
             info,
             files,
@@ -475,9 +436,12 @@ impl Session {
                 #[cfg(windows)]
                 let db = {
                     let mut db = rusqlite::Connection::open_in_memory()?;
-                    let bytes =
-                        &self.data.get_ref()[e.start as usize..(e.start + e.bytes) as usize];
-                    db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), true)?;
+                    db.deserialize_read_exact(
+                        rusqlite::MAIN_DB,
+                        self.data.reader(e.start).take(e.bytes),
+                        e.bytes as usize,
+                        true,
+                    )?;
                     let start = std::time::Instant::now();
                     db.progress_handler(20000, Some(move || start.elapsed().as_secs() >= 5))?;
                     db

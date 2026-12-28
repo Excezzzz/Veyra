@@ -220,6 +220,8 @@ fn publish(new: &str) -> Result<()> {
     }
     Ok(())
 }
+// Existing 1.5.7/1.5.8 nodes speak the same collection protocol.
+const PREVIOUS_WORKER: &str = "abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
 fn remote(h: &str, action: &str) -> Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let bytes = fs::read(exe)?;
@@ -233,7 +235,7 @@ fn remote(h: &str, action: &str) -> Result<std::process::Child> {
             r#"set -eu
  f="$HOME/.local/bin/statusnik-backup"
  test -f "$f" && test ! -L "$f"
- echo '{:x}  '"$f" | sha256sum -c - >/dev/null
+ case "$(sha256sum < "$f" | cut -d " " -f1)" in {:x}|{PREVIOUS_WORKER}) ;; *) exit 1 ;; esac
  exec "$f" collect {h}{expected}"#,
             Sha256::digest(&bytes)
         );
@@ -258,7 +260,7 @@ fn remote(h: &str, action: &str) -> Result<std::process::Child> {
  umask 077
  d=$(mktemp -d "$HOME/.vault.XXXXXXXX")
  trap 'rm -f "$d/worker"; rmdir "$d"' EXIT
- head -c {} >"$d/worker"
+ dd bs={} count=1 iflag=fullblock status=none >"$d/worker"
  echo '{:x}  '"$d/worker" | sha256sum -c - >/dev/null
  chmod 700 "$d/worker"
  "$d/worker" {action} {h}"#,
@@ -622,10 +624,7 @@ fn download(h: &str, k: &str, mode: Download<'_>) -> Result<()> {
         ensure!(dest.is_file() && !dest.is_symlink() && dest.metadata()?.len() > 0);
         return Ok(());
     }
-    ensure!(
-        free(&dir)? > 20 << 30,
-        "Keep more than 20 GiB free in the backup location"
-    );
+    ensure!(free(&dir)? > 512 << 20, "Keep at least 512 MiB free");
     if daily {
         for entry in fs::read_dir(&dir)? {
             let file = entry?;
@@ -655,12 +654,32 @@ fn download(h: &str, k: &str, mode: Download<'_>) -> Result<()> {
         remote(h, "collect")?
     };
     drop(p.stdin.take());
-    let result = age()
+    let mut encrypt = age()
         .args(["-r", k])
         .stdin(p.stdout.take().unwrap())
-        .stdout(part.reopen()?)
-        .status();
-    ensure!(p.wait()?.success() && result?.success(), "transfer {h}");
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let result = (|| -> Result<()> {
+        let mut encrypted = encrypt.stdout.take().unwrap();
+        let mut file = part.reopen()?;
+        loop {
+            let room = free(&dir)?.saturating_sub(512 << 20);
+            ensure!(room > 0, "Not enough space for backup");
+            let chunk = room.min(16 << 20);
+            if io::copy(&mut encrypted.by_ref().take(chunk), &mut file)? < chunk {
+                break;
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = encrypt.kill();
+        let _ = p.kill();
+    }
+    let encrypted = encrypt.wait()?;
+    let sent = p.wait()?;
+    result?;
+    ensure!(sent.success() && encrypted.success(), "transfer {h}");
     part.as_file().sync_all()?;
     let info = archive::CopyInfo {
         host: h.into(),

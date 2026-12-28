@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::process::Command;
 mod archive;
+mod update;
 mod catalog;
 mod media;
 #[cfg(unix)]

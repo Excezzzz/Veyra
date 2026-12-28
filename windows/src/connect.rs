@@ -2,6 +2,13 @@ use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, SocketAddrV4};
 pub const HASH: &str = include_str!("../worker.sha256").trim_ascii();
+// Older signed releases installed the same SSH protocol on existing nodes.
+const PREVIOUS: &str = "abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
+pub fn check_worker() -> String {
+    format!(
+        r#"set -eu; f="$HOME/.local/bin/statusnik-backup"; test -f "$f"; test ! -L "$f"; case "$(sha256sum < "$f" | cut -d " " -f1)" in {HASH}|{PREVIOUS}) ;; *) exit 1 ;; esac"#
+    )
+}
 pub const WORKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/worker"));
 #[derive(Default, Clone, PartialEq)]
 pub struct Setup {
@@ -76,8 +83,8 @@ impl Setup {
         ensure!(
             format!("{:x}", Sha256::digest(worker)) == HASH,
             crate::locale::tr(
-                "Select the Linux worker from Veyra 1.5.7",
-                "Выберите серверный модуль Linux из Veyra 1.5.7"
+                "Select the Linux worker from Veyra 1.5.9",
+                "Выберите серверный модуль Linux из Veyra 1.5.9"
             )
         );
         Ok(format!(
@@ -85,7 +92,7 @@ impl Setup {
 umask 077
 d=$(mktemp -d "$HOME/.vault.XXXXXXXX")
 trap 'rm -f "$d/worker"; rmdir "$d"' EXIT
-head -c {} >"$d/worker"
+dd bs={} count=1 iflag=fullblock status=none >"$d/worker"
 echo '{HASH}  '"$d/worker" | sha256sum -c - >/dev/null
 chmod 700 "$d/worker"
 "$d/worker" node receive-install {}"#,
@@ -93,4 +100,58 @@ chmod 700 "$d/worker"
             self.alias
         ))
     }
+}
+
+
+// Read only literal addressing fields. Never evaluate Include, Match exec,
+// ProxyCommand or any of the user's shell directives.
+#[cfg(windows)]
+fn alias_fields(text: &str, alias: &str) -> Option<(String, Option<String>)> {
+    if !name(alias) {
+        return None;
+    }
+    let mut matched = false;
+    let (mut addr, mut user, mut port) = (None, None, None);
+    for line in text.lines() {
+        let line = line.split('#').next()?.trim();
+        let Some((field, value)) = line.split_once([' ', '\t', '=']) else {
+            continue;
+        };
+        let value = value.trim_start().strip_prefix('=').unwrap_or(value).trim();
+        match field.to_ascii_lowercase().as_str() {
+            "host" => {
+                matched = value
+                    .split_whitespace()
+                    .any(|a| a.eq_ignore_ascii_case(alias))
+                    && !value.contains('!')
+            }
+            "match" => matched = false,
+            "hostname" if matched && addr.is_none() => addr = Some(value.parse::<Ipv4Addr>().ok()?),
+            "user" if matched && user.is_none() && name(value) => user = Some(value.to_string()),
+            "port" if matched && port.is_none() => port = Some(value.parse::<u16>().ok()?),
+            _ => {}
+        }
+    }
+    let endpoint = SocketAddrV4::new(addr?, port.unwrap_or(22)).to_string();
+    Setup {
+        address: endpoint.clone(),
+        ..Default::default()
+    }
+    .endpoint()
+    .ok()?;
+    Some((endpoint, user))
+}
+#[cfg(windows)]
+pub fn import_alias(alias: &str) -> Option<(String, Option<String>)> {
+    use std::io::Read;
+    let path = std::env::home_dir()?.join(".ssh/config");
+    let file = std::fs::File::open(path).ok()?;
+    let mut config = String::new();
+    file.take(1024 * 1024 + 1)
+        .read_to_string(&mut config)
+        .ok()?;
+    if config.len() > 1024 * 1024 {
+        return None;
+    }
+    alias_fields(&config, alias)
 }

@@ -1,12 +1,13 @@
 [package]
 name = "statusnik-vault"
 default-run = "statusnik-vault"
-version = "1.5.8"
+version = "1.5.9"
 edition = "2024"
 license = "AGPL-3.0-only"
 rust-version = "1.101"
 
 [dependencies]
+ring = "0.17.14"
 regex = "1"
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp","bmp"] }
 zbus = "=5.19.0"

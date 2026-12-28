@@ -1365,6 +1365,26 @@ impl Desk {
             #[cfg(windows)]
             {body=body.child(row().gap_2().child(col().flex_1().gap_1().child(self.tr("SSH user","Пользователь SSH")).child(Input::new(&form.user).focus_bordered(false)))
                 .when(!form.direct,|r|r.child(col().flex_1().gap_1().child(self.tr("VPN adapter","Адаптер VPN")).child(Input::new(&form.adapter).focus_bordered(false)))));}
+            #[cfg(windows)]
+            {
+                body = body.child(row().child(self.btn(
+                    "import-ssh-alias", self.tr("Fill from SSH alias", "Заполнить по псевдониму SSH"),
+                    I::ArrowDownUp, false, cx, |s, w, cx| {
+                        let alias = s.setup.alias.read(cx).value();
+                        let Some((addr, user)) = crate::connect::import_alias(alias.trim()) else {
+                            s.message = s.tr("No literal IPv4 for this alias in .ssh/config", "В .ssh/config нет IPv4 для этого псевдонима").into();
+                            cx.notify();
+                            return;
+                        };
+                        s.setup.addr.update(cx, |v, cx| v.set_value(addr, w, cx));
+                        if let Some(user) = user {
+                            s.setup.user.update(cx, |v, cx| v.set_value(user, w, cx));
+                        }
+                        s.message.clear();
+                        cx.notify();
+                    },
+                )));
+            }
             body=body.child(self.setup_switch(1,[("Docker",I::Server),(self.tr("Native","Нативный"),I::Monitor)],cx))
                 .child(self.muted(if form.native{self.tr("Requires bubblewrap and access to the files as the SSH user.","Нужны bubblewrap и права SSH-пользователя на чтение файлов.")}else{self.tr("Requires Docker access. Runs only during collection.","Нужен доступ к Docker. Контейнер запускается на время копирования.")}))
                 .child(row().justify_end().child(self.btn("connect",self.tr("Browse files","Выбрать файлы"),I::Folder,true,cx,|s,_,cx|{

@@ -298,8 +298,8 @@ impl Editor {
         };
         let command = if matches!(action, Action::Restore | Action::Save) {
             let remote = format!(
-                r#"set -eu; f="$HOME/.local/bin/statusnik-backup"; test -f "$f"; test ! -L "$f"; echo '{}  '"$f" | sha256sum -c - >/dev/null; exec "$f" node receive-sources {alias}"#,
-                connect::HASH
+                r#"{}; exec "$f" node receive-sources {alias}"#,
+                connect::check_worker()
             );
             Some(job.ssh(addr, port, &remote)?)
         } else {

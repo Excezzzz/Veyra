@@ -32,7 +32,10 @@ pub fn send(s: &Session, label: &str, mode: &str, previous: Option<[u8; 32]>) ->
         h,
         &format!(
             "receive {id} {} {} {wire_mode} {}",
-            files.iter().map(|(_, e)| e.bytes).sum::<u64>(),
+            files
+                .iter()
+                .try_fold(0u64, |sum, (_, e)| sum.checked_add(e.bytes))
+                .context("restore size overflow")?,
             files.len(),
             signature(&plan)?
         ),
@@ -369,7 +372,7 @@ pub fn receive(h: &str, id: usize, size: u64, count: usize, mode: &str, hash: &s
         )
     }
     docker(&["image", "inspect", "-f", "{{.Id}}", remote::IMAGE])?;
-    ensure!(size < 4 << 30 && free(&home())? > size * 3 + (512 << 20));
+    ensure!(free(&home())?.saturating_sub(512 << 20) / 3 > size);
     let root = home().join("backups");
     ensure!(root.canonicalize()? == root && root.metadata()?.uid() == unsafe { libc::getuid() });
     let lock = File::open(&root)?;
@@ -513,7 +516,7 @@ fn data_file(h: &str, plan: &archive::nodes::Plan, size: u64, mode: &str) -> Res
         .open(&target)?;
     let st = old.metadata()?;
     ensure!(st.is_file() && st.nlink() == 1 && st.uid() == uid && st.mode() & 0o7111 == 0);
-    ensure!(size < 4 << 30 && free(&parent)? > size + (64 << 20));
+    ensure!(free(&parent)?.saturating_sub(64 << 20) > size);
     if mode == "check" {
         println!("Проверен один файл. Изменений нет.");
         return Ok(());

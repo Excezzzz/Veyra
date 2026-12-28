@@ -12,13 +12,6 @@ if ! printf '%s\n' "$minimum" "${glibc#glibc }" | sort -VC; then
     echo "Requires glibc >= $minimum" >&2
     exit 1
 fi
-# Match the worker's memory reserve without decrypting anything to disk.
-available=$(stat -f -c '%a %S' /dev/shm)
-read -r blocks block_size <<<"$available"
-if (( blocks * block_size <= 512 * 1024 * 1024 )); then
-    echo "Veyra needs more than 512 MiB free in /dev/shm plus room for the unpacked archive. For Docker tests use --shm-size=1g or larger." >&2
-    exit 1
-fi
 bin="$HOME/.local/bin"
 share="$HOME/.local/share"
 units="$HOME/.config/systemd/user"

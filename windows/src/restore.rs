@@ -241,27 +241,17 @@ impl Target {
                 target.count += 1;
             }
         }
-        ensure!(
-            target.bytes < 4 << 30,
-            tr(
-                "Worker restore limit is under 4 GiB",
-                "Объём данных для восстановления должен быть меньше 4 ГиБ"
-            )
-        );
         Ok(target)
     }
     fn command(&self, alias: &str, apply: bool) -> Result<String> {
         let signature = Sha256::digest(serde_json::to_vec(&self.plan)?);
         let mode = if apply { "apply" } else { "check" };
         let suffix = if self.narrowed { "-file" } else { "" };
-        let hash = connect::HASH;
+        let check = connect::check_worker();
         // Only the validated alias, counts and hashes enter the remote shell.
         Ok(format!(
-            r#"set -eu
+            r#"{check}
 umask 077
-f="$HOME/.local/bin/statusnik-backup"
-test -f "$f" && test ! -L "$f" || exit 1
-echo '{hash}  '"$f" | sha256sum -c - >/dev/null
 exec "$f" receive {} {} {} {mode}{suffix} {signature:x} {alias}"#,
             self.id, self.bytes, self.count
         ))

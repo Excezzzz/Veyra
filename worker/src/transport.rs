@@ -92,8 +92,10 @@ fn receive(mut stream: impl Read + Write, h: &str, mut out: impl Write) -> Resul
             ensure!(bytes > 0);
             return Ok(());
         }
-        bytes += n as u64;
-        ensure!(bytes <= 3 << 30 && n <= buf.len());
+        bytes = bytes
+            .checked_add(n as u64)
+            .context("transfer size overflow")?;
+        ensure!(n <= buf.len());
         stream.read_exact(&mut buf[..n])?;
         out.write_all(&buf[..n])?;
     }

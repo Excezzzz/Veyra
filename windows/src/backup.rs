@@ -431,9 +431,9 @@ impl Job {
             node.excludes,
             node.native,
         ))?);
-        let worker_hash = crate::connect::HASH;
         let remote = format!(
-            r#"set -eu; f="$HOME/.local/bin/statusnik-backup"; test -f "$f"; test ! -L "$f"; echo '{worker_hash}  '"$f" | sha256sum -c - >/dev/null; exec "$f" collect {alias} {hash:x}"#
+            r#"{}; exec "$f" collect {alias} {hash:x}"#,
+            crate::connect::check_worker()
         );
         let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
         let (mut cmd, source) = self.ssh(addr, port, &remote)?;

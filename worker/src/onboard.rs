@@ -249,7 +249,7 @@ fn install(
 umask 077
 d=$(mktemp -d "$HOME/.vault.XXXXXXXX")
 trap 'rm -f "$d/worker"; rmdir "$d"' EXIT
-head -c {} >"$d/worker"
+dd bs={} count=1 iflag=fullblock status=none >"$d/worker"
 echo '{:x}  '"$d/worker" | sha256sum -c - >/dev/null
 chmod 700 "$d/worker"
 "$d/worker" node receive-install {h}"#,
@@ -310,7 +310,7 @@ fn update(h: &str, paths: Vec<String>, excludes: Option<Vec<String>>, remote: bo
             r#"set -eu
 f="$HOME/.local/bin/statusnik-backup"
 test -f "$f" && test ! -L "$f"
-echo '{:x}  '"$f" | sha256sum -c - >/dev/null
+case "$(sha256sum < "$f" | cut -d " " -f1)" in {:x}|{PREVIOUS_WORKER}) ;; *) exit 1 ;; esac
 exec "$f" node receive-sources {h}"#,
             Sha256::digest(fs::read(std::env::current_exe()?)?)
         );
@@ -378,7 +378,7 @@ pub fn dispatch(args: &[&str]) -> Result<()> {
 umask 077
 d=$(mktemp -d "$HOME/.vault.XXXXXXXX")
 trap 'rm -f "$d/worker"; rmdir "$d"' EXIT
-head -c {} >"$d/worker"
+dd bs={} count=1 iflag=fullblock status=none >"$d/worker"
 echo '{:x}  '"$d/worker" | sha256sum -c - >/dev/null
 chmod 700 "$d/worker"
 timeout 120 "$d/worker" node receive-estimate {h}"#,

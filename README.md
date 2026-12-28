@@ -6,10 +6,10 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 | Desktop | Ready to install |
 | --- | --- |
-| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.7/veyra-1.6.0-beta.7-windows-x64.exe) |
-| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra_1.5.8-1_amd64.deb) |
-| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra-1.5.8-1.x86_64.rpm) |
-| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.8/veyra-1.5.8-linux-x86_64.tar.gz) |
+| Windows 11 x64 | [Portable EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.8/veyra-1.6.0-beta.8-windows-x64.exe) |
+| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.9/veyra_1.5.9-1_amd64.deb) |
+| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.9/veyra-1.5.9-1.x86_64.rpm) |
+| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.9/veyra-1.5.9-linux-x86_64.tar.gz) |
 
 **Windows** — check the download, move the EXE to a permanent folder and open it.
 
@@ -22,8 +22,12 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 ## First backup
 
 1. Verify the SSH host key and configure key-based login. Open **Connect server** and enter the server details. VPN is the default.
-2. Choose **Docker** or **Native** (bubblewrap). Select files and click **Install and test**. Linux requires over 20 GiB free for the trial.
+2. Choose **Docker** or **Native** (bubblewrap). Select files and click **Install and test**.
 3. Save an offline copy of your recovery key. Restart Veyra and enable **Scheduled backups** in Settings.
+
+## Updates
+
+In **Settings → Appearance → Updates**, choose **Check now** or enable automatic downloads. Veyra verifies the signature and checksum before showing the file. Install it when your backups have finished.
 
 ## Find a file
 

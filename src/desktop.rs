@@ -36,6 +36,7 @@ struct Prefs {
     theme: usize,
     accent: usize,
     compact: bool,
+    auto_updates: bool,
     auto_preview: bool,
     media_enabled: bool,
     close_to_tray: bool,
@@ -57,6 +58,7 @@ impl Default for Prefs {
             theme: 0,
             accent: 5,
             compact: false,
+            auto_updates: false,
             auto_preview: true,
             media_enabled: true,
             close_to_tray: true,
@@ -336,6 +338,7 @@ struct Desk {
     reader: Option<(usize, String, bool, Entity<TextareaState>)>,
     largest: Vec<usize>,
     buckets: [(usize, u64); 7],
+    updates: update::State,
     prefs: Prefs,
     vault: Arc<Vault>,
     catalog: Arc<Catalog>,
@@ -593,6 +596,7 @@ impl Desk {
             reader: None,
             largest: vec![],
             buckets: [(0, 0); 7],
+            updates: update::State::Idle,
             prefs,
             address,
             editing_path: false,
@@ -650,6 +654,19 @@ impl Desk {
         };
         s.style(w, cx);
         s.refresh(cx);
+        if s.prefs.auto_updates {
+            s.check_updates(cx);
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(86400)).await;
+                if this.update(cx, |s, cx| {
+                    if s.prefs.auto_updates {
+                        s.check_updates(cx);
+                    }
+                }).is_err() { break; }
+            }
+        }).detach();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1391,6 +1408,25 @@ impl Desk {
                 .tr("Could not save note", "Не удалось сохранить комментарий")
                 .into();
         }
+    }
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        use update::State;
+        if matches!(self.updates, State::Checking) {
+            return;
+        }
+        self.updates = State::Checking;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = worker(|| update::check().map_err(|e| e.to_string())).await;
+            let _ = this.update(cx, |s, cx| {
+                s.updates = match result {
+                    Ok(Some(file)) => State::Ready(file),
+                    Ok(None) => State::Current,
+                    Err(_) => State::Failed,
+                };
+                cx.notify();
+            });
+        }).detach();
     }
     fn persist(&mut self) {
         if let Err(e) = self.prefs.save() {
@@ -4810,6 +4846,36 @@ impl Desk {
                         ),
                 )
             });
+        let updates = match &self.updates {
+            update::State::Idle => self.tr("Installation requires your confirmation.", "Установку вы запускаете сами."),
+            update::State::Checking => self.tr("Checking GitHub and verifying the download…", "Проверка GitHub и подписи обновления…"),
+            update::State::Current => self.tr("Up to date", "Установлена последняя версия"),
+            update::State::Ready(_) => self.tr("Downloaded and verified", "Обновление скачано, подпись проверена"),
+            update::State::Failed => self.tr("Update failed. Check your connection, curl and OpenSSH.", "Ошибка обновления. Проверьте сеть, curl и OpenSSH."),
+        };
+        let appearance = appearance
+            .child(group(self.tr("Updates", "Обновления")))
+            .child(option(self.tr("Download signed updates from GitHub", "Скачивать подписанные обновления с GitHub"))
+                .child(Switch::new("auto-updates")
+                    .accessibility_label(self.tr("Automatic downloads", "Автозагрузка обновлений"))
+                    .checked(p.auto_updates)
+                    .color(rgb(self.accent()))
+                    .on_change(cx.listener(|s, on: &bool, _, cx| {
+                        s.prefs.auto_updates = *on;
+                        s.persist();
+                        if *on { s.check_updates(cx); }
+                        cx.notify();
+                    }))))
+            .child(row().gap_3().min_h(rems(3.25))
+                .child(self.muted(format!("Veyra {} · {updates}", env!("CARGO_PKG_VERSION"))).flex_1())
+                .when(matches!(self.updates, update::State::Ready(_)), |r| {
+                    r.child(self.btn("show-update", self.tr("Show file", "Показать файл"), I::Folder, false, cx,
+                        |s, _, cx| if let update::State::Ready(path) = &s.updates { cx.reveal_path(path); }))
+                })
+                .when(!matches!(self.updates, update::State::Checking), |r| {
+                    r.child(self.btn("check-update", self.tr("Check now", "Проверить"), I::Download, false, cx,
+                        |s, _, cx| s.check_updates(cx)))
+                }));
         let sync_switch = Switch::new("auto")
             .checked(enabled)
             .color(rgb(self.accent()))
