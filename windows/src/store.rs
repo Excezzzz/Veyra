@@ -27,7 +27,10 @@ pub fn identity(path: &Path) -> Result<Identity> {
         .map(str::trim)
         .find(|s| s.starts_with("AGE-SECRET-KEY-1"))
         .and_then(|s| s.parse().ok())
-        .context("Choose an X25519 age identity")
+        .context(crate::locale::tr(
+            "Choose an X25519 age identity",
+            "Выберите ключ age X25519",
+        ))
 }
 pub fn encrypt(mut source: impl Read, key: &Identity, out: &mut File) -> Result<()> {
     let recipient = key.to_public();
@@ -47,7 +50,10 @@ pub const LIMIT: u64 = 8 << 20;
 pub fn preview(path: &Path, key: &Identity, name: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let index = read_archive(path, key, None, Some((name, &mut bytes)))?;
-    ensure!(index.contains_key(name), "File missing");
+    ensure!(
+        index.contains_key(name),
+        crate::locale::tr("File missing", "Файл отсутствует")
+    );
     Ok(bytes)
 }
 fn read_archive(
@@ -73,41 +79,50 @@ fn read_archive(
         names += name.len();
         ensure!(
             name.len() <= 4096 && names <= 32 * 1024 * 1024 && index.len() < 100000,
-            "Archive index too large"
+            crate::locale::tr("Archive index too large", "Слишком большой индекс архива")
         );
         ensure!(
             !name.contains(['\\', ':'])
                 && !name.chars().any(char::is_control)
                 && name.split('/').all(|c| !matches!(c, "" | "." | "..")),
-            "Unsafe archive path"
+            crate::locale::tr("Unsafe archive path", "Небезопасный путь в архиве")
         );
         ensure!(
             index.insert(name.clone(), entry.size()).is_none(),
-            "Duplicate entry"
+            crate::locale::tr("Duplicate entry", "Повторяющаяся запись")
         );
         if let Some((wanted, buf)) = &mut preview
             && *wanted == name
         {
-            ensure!(entry.size() <= LIMIT, "Preview limit is 8 MiB");
+            ensure!(
+                entry.size() <= LIMIT,
+                crate::locale::tr("Preview limit is 8 MiB", "Лимит просмотра 8 МиБ")
+            );
             ensure!(
                 entry.read_to_end(buf)? as u64 == index[&name],
-                "Incomplete file"
+                crate::locale::tr("Incomplete file", "Файл неполный")
             );
         }
         if let Some((wanted, dest)) = export.filter(|(n, _)| *n == name) {
-            let mut tmp = NamedTempFile::new_in(dest.parent().context("Choose a local folder")?)?;
+            let mut tmp = NamedTempFile::new_in(dest.parent().context(crate::locale::tr(
+                "Choose a local folder",
+                "Выберите локальную папку",
+            ))?)?;
             ensure!(
                 io::copy(&mut entry, &mut tmp)? == index[wanted],
-                "Incomplete file"
+                crate::locale::tr("Incomplete file", "Файл неполный")
             );
             output = Some(tmp);
         }
     }
     // Consume the gzip trailer and the authenticated final age chunk before publishing.
     io::copy(&mut decoded, &mut io::sink())?;
-    ensure!(!index.is_empty(), "No regular files");
+    ensure!(
+        !index.is_empty(),
+        crate::locale::tr("No regular files", "Нет обычных файлов")
+    );
     if let Some((_, dest)) = export {
-        let tmp = output.context("File missing")?;
+        let tmp = output.context(crate::locale::tr("File missing", "Файл отсутствует"))?;
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(dest)?;
     }
@@ -132,7 +147,10 @@ pub fn fingerprint(key: &Identity) -> String {
 pub fn compare(a: &Path, b: &Path) -> Result<bool> {
     ensure!(
         a.canonicalize()? != b.canonicalize()?,
-        "Choose a separate identity copy"
+        crate::locale::tr(
+            "Choose a separate identity copy",
+            "Выберите отдельную копию ключа"
+        )
     );
     Ok(identity(a)?.to_public().to_string() == identity(b)?.to_public().to_string())
 }

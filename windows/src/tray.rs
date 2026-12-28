@@ -1,4 +1,7 @@
-//! Notification icon owned by the eframe window and its existing message loop.
+//! Notification icon owned by the native window and its message loop.
+pub static CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub use crate::locale::RUSSIAN as RU;
+use crate::locale::russian;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ptr::{null, null_mut};
 use windows_sys::{
@@ -100,8 +103,13 @@ unsafe fn menu(hwnd: HWND) {
             show(hwnd);
             return;
         }
-        let command = if AppendMenuW(popup, MF_STRING, SHOW as usize, w!("&Show Veyra")) != 0
-            && AppendMenuW(popup, MF_STRING, EXIT as usize, w!("E&xit")) != 0
+        let (show_label, exit_label) = if russian() {
+            (w!("&Показать Veyra"), w!("&Выход"))
+        } else {
+            (w!("&Show Veyra"), w!("E&xit"))
+        };
+        let command = if AppendMenuW(popup, MF_STRING, SHOW as usize, show_label) != 0
+            && AppendMenuW(popup, MF_STRING, EXIT as usize, exit_label) != 0
         {
             SetForegroundWindow(hwnd);
             let selected = TrackPopupMenu(
@@ -151,7 +159,7 @@ unsafe extern "system" fn proc(
                 }
                 return 0;
             }
-            WM_CLOSE => {
+            WM_CLOSE if CLOSE.load(std::sync::atomic::Ordering::Relaxed) => {
                 // Explorer may have disappeared since registration. Never
                 // hide the only window without a working way back to it.
                 if Shell_NotifyIconW(NIM_MODIFY, &icon(hwnd)) != 0 {

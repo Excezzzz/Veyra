@@ -1,20 +1,26 @@
 use serde::Serialize;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{FileExt, MetadataExt, OpenOptionsExt},
-    },
-    path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    path::{Component, Path},
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+type Data = File;
+#[cfg(windows)]
+pub(crate) use crate::native::{Data, MemoryRead, home, root, safeguards, scan, space};
 pub type Result<T> = std::result::Result<T, String>;
 #[path = "nodes.rs"]
 pub mod nodes;
 pub use nodes::HOSTS;
+#[cfg(unix)]
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").expect("HOME"))
 }
@@ -25,6 +31,7 @@ pub struct CopyInfo {
     pub bytes: u64,
     pub modified: i64,
 }
+#[cfg(unix)]
 fn valid(s: &str) -> bool {
     s.len() == 10
         && s.bytes().enumerate().all(|(i, b)| {
@@ -35,9 +42,11 @@ fn valid(s: &str) -> bool {
             }
         })
 }
+#[cfg(unix)]
 pub fn storage_link() -> PathBuf {
     home().join(".config/statusnik-backup/storage")
 }
+#[cfg(unix)]
 pub fn root() -> PathBuf {
     let path = storage_link();
     if path.is_symlink() || path.exists() {
@@ -48,19 +57,24 @@ pub fn root() -> PathBuf {
         home().join("Backups/Veyra")
     }
 }
+#[cfg(unix)]
 fn folder(h: &str) -> PathBuf {
     root().join(h)
 }
+#[cfg(unix)]
 pub fn scan() -> io::Result<Vec<CopyInfo>> {
     scan_kind(false)
 }
+#[cfg(unix)]
 pub fn safeguards() -> io::Result<Vec<CopyInfo>> {
     scan_kind(true)
 }
+#[cfg(unix)]
 fn safeguard_id(id: &str) -> bool {
     id.strip_prefix("before-")
         .is_some_and(|s| s.len() == 19 && s.bytes().all(|c| c.is_ascii_digit()))
 }
+#[cfg(unix)]
 fn scan_kind(safety: bool) -> io::Result<Vec<CopyInfo>> {
     let mut list = vec![];
     if root().is_symlink() {
@@ -113,12 +127,14 @@ pub struct Entry {
 pub struct Session {
     pub info: CopyInfo,
     pub files: Vec<Entry>,
-    data: File,
+    data: Data,
     stamp: (u64, u64, i64, i64),
 }
+#[cfg(unix)]
 fn stamp(m: &fs::Metadata) -> (u64, u64, i64, i64) {
     (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
 }
+#[cfg(unix)]
 pub(crate) fn space() -> io::Result<u64> {
     let mut v = std::mem::MaybeUninit::uninit();
     // statvfs initializes the output structure on success.
@@ -130,8 +146,11 @@ pub(crate) fn space() -> io::Result<u64> {
         .saturating_sub(512 << 20)
         .min(3 << 30))
 }
-fn index<R: Read>(source: R) -> io::Result<(File, Vec<Entry>)> {
+fn index<R: Read>(source: R) -> io::Result<(Data, Vec<Entry>)> {
+    #[cfg(unix)]
     let mut data = tempfile::tempfile_in("/dev/shm")?;
+    #[cfg(windows)]
+    let mut data = Data::default();
     let limit = space()?;
     let mut decoder =
         flate2::read::MultiGzDecoder::new(io::BufReader::with_capacity(256 * 1024, source));
@@ -153,11 +172,15 @@ fn index<R: Read>(source: R) -> io::Result<(File, Vec<Entry>)> {
     let mut archive = tar::Archive::new(&mut data);
     for item in archive.entries_with_seek()? {
         let item = item?;
+        #[cfg(windows)]
+        if item.path_bytes().contains(&b'\\') {
+            return Err(io::Error::other("Invalid Windows path"));
+        }
         let path = item.path()?;
         if path
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
-            || path.as_os_str().as_bytes().len() > 4096
+            || path.as_os_str().as_encoded_bytes().len() > 4096
         {
             return Err(io::Error::other("path"));
         }
@@ -233,10 +256,16 @@ impl Session {
         if len > space()? {
             return Err(io::Error::other("memory"));
         }
+        #[cfg(unix)]
         let mut data = tempfile::tempfile_in("/dev/shm")?;
+        #[cfg(windows)]
+        let mut data = Data::default();
         data.write_all(bytes)?;
         Ok(Self {
+            #[cfg(unix)]
             stamp: stamp(&data.metadata()?),
+            #[cfg(windows)]
+            stamp: (0, 0, 0, 0),
             data,
             info: CopyInfo {
                 host: String::new(),
@@ -296,21 +325,59 @@ impl Session {
         self.data.read_exact_at(&mut b[..n], e.start)
     }
     #[allow(dead_code)]
+    #[cfg(unix)]
     pub fn reader(&self, e: &Entry) -> io::Result<impl Read> {
         let mut f = self.data.try_clone()?;
         f.seek(io::SeekFrom::Start(e.start))?;
         Ok(f.take(e.bytes))
     }
+    #[cfg(unix)]
     pub fn path(&self) -> PathBuf {
         folder(&self.info.host).join(format!("{}-{}.tar.gz.age", self.info.host, self.info.date))
+    }
+    #[cfg(windows)]
+    pub fn reader(&self, e: &Entry) -> io::Result<impl Read + '_> {
+        Ok(&self.data.get_ref()[e.start as usize..(e.start + e.bytes) as usize])
+    }
+    #[cfg(windows)]
+    pub fn open(host: &str, date: &str) -> Result<Self> {
+        let (info, path, key, stamp) = crate::native::snapshot(host, date)?;
+        let key = crate::store::identity(&key).map_err(|_| "Invalid age key")?;
+        let file = File::open(&path).map_err(|_| "Archive unavailable")?;
+        let source = age::Decryptor::new(io::BufReader::new(file))
+            .map_err(|_| "Invalid archive")?
+            .decrypt(std::iter::once(&key as &dyn age::Identity))
+            .map_err(|_| "Wrong identity")?;
+        let (data, files) =
+            index(source).map_err(|_| "Invalid archive or memory limit exceeded")?;
+        if files.iter().any(|e| !crate::native::safe_name(&e.name)) {
+            return Err("Unsafe Windows filename".into());
+        }
+        let session = Self {
+            data,
+            files,
+            info,
+            stamp,
+        };
+        if !session.unchanged() {
+            return Err("Snapshot changed".into());
+        }
+        Ok(session)
+    }
+    #[cfg(windows)]
+    pub fn unchanged(&self) -> bool {
+        crate::native::snapshot(&self.info.host, &self.info.date)
+            .is_ok_and(|(_, _, _, s)| s == self.stamp)
     }
     pub fn revision(&self) -> String {
         let (device, inode, seconds, nanos) = self.stamp;
         format!("{device}-{inode}-{seconds}-{nanos}")
     }
+    #[cfg(unix)]
     pub fn unchanged(&self) -> bool {
         fs::symlink_metadata(self.path()).is_ok_and(|m| stamp(&m) == self.stamp)
     }
+    #[cfg(unix)]
     pub fn open(host: &str, date: &str) -> Result<Self> {
         let info = if safeguard_id(date) {
             safeguards()
@@ -330,6 +397,7 @@ impl Session {
         let path = folder(host).join(format!("{host}-{date}.tar.gz.age"));
         Self::decrypt(info, &path, &key)
     }
+    #[cfg(unix)]
     pub fn decrypt(info: CopyInfo, path: &Path, key: &Path) -> Result<Self> {
         let input = OpenOptions::new()
             .read(true)
@@ -377,6 +445,7 @@ impl Session {
         }
         let mut buf = vec![0; (e.bytes - pos).min(STEP + 3) as usize];
         self.data.read_exact_at(&mut buf, e.start + pos)?;
+        #[cfg(unix)]
         if page == 0 && buf.starts_with(b"SQLite format 3\0") {
             if e.bytes > space()? {
                 return Err(io::Error::other("memory"));
@@ -419,10 +488,12 @@ impl Session {
         })
     }
     pub fn export(&self, e: &Entry, path: &Path) -> Result<()> {
-        let mut out = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut out = options
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(path)
             .map_err(|_| "Выберите новое имя. Файлы не перезаписываются.")?;
         if self.copy(e, &mut out).and_then(|_| out.sync_all()).is_err() {

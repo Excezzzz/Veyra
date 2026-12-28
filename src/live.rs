@@ -1,10 +1,15 @@
 // The path is sent only on stdin. Walk from a held directory descriptor so a
 // rename or a substituted symlink cannot redirect a read into another tree.
+#[cfg(unix)]
 use super::*;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::process::Stdio;
 
+#[cfg(unix)]
 const MAX: u64 = 32 << 20;
+#[cfg(unix)]
 const READ: &str = r#"exec /usr/bin/python3 -IS -c '
 import os,stat,sys
 path=sys.stdin.buffer.readline(4098).rstrip(b"\n")
@@ -27,6 +32,7 @@ if len(data)!=s.st_size or os.fstat(f).st_ctime_ns!=s.st_ctime_ns: sys.exit(1)
 sys.stdout.buffer.write(b"VYR1"+len(data).to_bytes(4,"big")+data)
 '"#;
 
+#[cfg(unix)]
 fn receive(mut cmd: Command, path: &str) -> Result<Arc<Session>> {
     if path.len() > 4096
         || path.chars().any(char::is_control)
@@ -72,6 +78,9 @@ fn receive(mut cmd: Command, path: &str) -> Result<Arc<Session>> {
         .map(Arc::new)
         .map_err(|_| "Insufficient shared memory".into())
 }
+#[cfg(windows)]
+pub(super) use crate::native::fetch;
+#[cfg(unix)]
 pub(super) fn fetch(alias: &str, endpoint: &str, direct: bool, path: &str) -> Result<Arc<Session>> {
     use archive::nodes;
     let addr = nodes::endpoint(endpoint).map_err(|_| "Invalid address")?;

@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-SCREENSHOTS = {'docs/files.png': 'b7003efe20d47904441f1c8cdf3a68b0260ee9be8f16d91b510022d7f1138098', 'docs/overview.png': '854f78a3ac68e5bb6ea436a5ae4ca09cb75f626c7871a6901870ccd4392608da'}
+SCREENSHOTS = {'docs/files.png': 'd45a68099651c69652c84b9d49fcca1caa20e1a65fca6717df489ae03e53e2a1', 'docs/overview.png': '97f75450ec1a91969defc55215c541a7db564d90da89d59d51e5a49a18a13ea3'}
 ASSETS = (
     *SCREENSHOTS,
     "packaging/release-install.sh", "packaging/veyra-scheduled.service",
@@ -22,7 +22,7 @@ ASSETS = (
 )
 SOURCE = ASSETS + (
     "worker/.gitignore", ".gitignore", "packaging/zbus.sha256", "packaging/manifest.py", "packaging/isolate.sh",
-    "windows/build.rs", "windows/worker.sha256", "windows/src/connect.rs", "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs", "windows/src/browse.rs", "windows/src/documents.rs", "windows/src/history.rs", "windows/src/restore.rs", "windows/src/sources.rs", "windows/src/tray.rs", "windows/src/plans.rs", "src/privacy.rs",
+    "windows/build.rs", "windows/worker.sha256", "windows/src/connect.rs", "windows/Cargo.toml", "windows/Cargo.lock", "windows/src/main.rs", "windows/src/backup.rs", "windows/src/store.rs", "windows/src/ui.rs", "windows/src/browse.rs", "windows/src/documents.rs", "windows/src/history.rs", "windows/src/restore.rs", "windows/src/sources.rs", "windows/src/tray.rs", "windows/src/batch.rs", "windows/src/locale.rs", "windows/src/motion.rs", "windows/src/native.rs", "windows/src/plans.rs", "src/privacy.rs",
     "packaging/release-wsl.rs", "Cargo.lock", "Cargo.toml", "build.sh", "packaging/release.py",
     "src/archive.rs", "src/bin/statusnik-sync.rs", "src/catalog.rs",
     "src/live.rs", "src/document.rs", "src/media.rs", "src/tray.rs", "src/places.rs", "src/recovery.rs", "src/explorer.rs", "src/desktop.rs", "src/main.rs", "src/nodes.rs", "src/sync.rs", "src/setup.rs", "src/schedule.rs",
@@ -92,7 +92,7 @@ def deb(tmp, out, version, glibc):
 Version: {version}-1
 Architecture: amd64
 Maintainer: Veyra <maintainer@example.invalid>
-Depends: libc6 (>= {glibc}), libgcc-s1, libsqlite3-0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, systemd, openssh-client, iproute2, coreutils, age
+Depends: libc6 (>= {glibc}), libgcc-s1, libsqlite3-0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, systemd, dbus-user-session, fonts-dejavu-core, openssh-client, iproute2, coreutils, age
 Suggests: bubblewrap, poppler-utils, libarchive-tools, librsvg2-bin
 Description: Veyra encrypted backup tools for user sessions
  See /usr/lib/veyra/packaging/release.md for per-user setup.
@@ -119,7 +119,7 @@ Summary: Veyra encrypted backup tools for user sessions
 License: AGPL-3.0-only
 BuildArch: x86_64
 Requires: glibc >= {glibc}
-Requires: systemd openssh-clients iproute coreutils age vulkan-loader libwayland-client libxkbcommon-x11 libxcb sqlite-libs
+Requires: systemd dbus-daemon dejavu-sans-fonts openssh-clients iproute coreutils age vulkan-loader libwayland-client libxkbcommon-x11 libxcb sqlite-libs
 
 %description
 See /usr/lib/veyra/packaging/release.md for per-user setup.

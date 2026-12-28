@@ -1,6 +1,10 @@
 use super::*;
-use std::io::{Cursor, Read, Seek};
+#[cfg(unix)]
+use std::io::Seek;
+use std::io::{Cursor, Read};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::Stdio;
 
 pub type View = (Value, Option<Arc<gpui::Image>>);
@@ -34,6 +38,13 @@ pub fn preview(s: &Session, e: &Entry, page: u32, enabled: bool) -> Result<View>
         .and_then(|mut r| r.read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     if let Some(format) = archive {
+        #[cfg(windows)]
+        let listing = crate::browse::archive(&e.name, &bytes)
+            .ok()
+            .flatten()
+            .ok_or("Unsupported or damaged archive")?
+            .into_bytes();
+        #[cfg(unix)]
         let listing=run_isolated(&bytes,&["/usr/bin/bsdtar","-tf","-"],2<<20)
         .map_err(|_|"Не удалось прочитать архив. Нужны bubblewrap и bsdtar. Возможны шифрование, повреждение или слишком большой список файлов.")?;
         let text = String::from_utf8_lossy(&listing);
@@ -44,6 +55,12 @@ pub fn preview(s: &Session, e: &Entry, page: u32, enabled: bool) -> Result<View>
         ));
     }
     let (png, pages, kind) = if svg {
+        #[cfg(windows)]
+        let raster = crate::native::png(
+            crate::documents::svg(std::str::from_utf8(&bytes).map_err(|_| "SVG")?)
+                .map_err(|_| "Invalid SVG")?,
+        )?;
+        #[cfg(unix)]
         let raster = run_isolated(
             &bytes,
             &[
@@ -59,6 +76,10 @@ pub fn preview(s: &Session, e: &Entry, page: u32, enabled: bool) -> Result<View>
         .map_err(|_| "SVG недоступен. Проверьте файл, bubblewrap и rsvg-convert.")?;
         (photo(&raster).map_err(|_| "SVG")?.0, 1, "SVG".to_owned())
     } else if pdf {
+        #[cfg(windows)]
+        let (png, pages) =
+            crate::documents::render_page(bytes.clone(), page).map_err(|_| "Invalid PDF")?;
+        #[cfg(unix)]
         let (png, pages) = pdf_page(&bytes, page).map_err(
             |_| "PDF недоступен. Проверьте документ, bubblewrap и poppler (pdfinfo, pdftoppm).",
         )?;
@@ -106,6 +127,7 @@ fn photo(input: &[u8]) -> image::ImageResult<(Vec<u8>, String)> {
 
 // Anonymous tmpfs files keep the document off disk. Only the toolchain and fonts
 // are mounted in the renderer's private namespace. Never fall back to a host process.
+#[cfg(unix)]
 fn run_isolated(bytes: &[u8], args: &[&str], limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, Write};
     let mut src = tempfile::tempfile_in("/dev/shm")?;
@@ -176,6 +198,7 @@ fn run_isolated(bytes: &[u8], args: &[&str], limit: u64) -> std::io::Result<Vec<
     out.read_to_end(&mut data)?;
     Ok(data)
 }
+#[cfg(unix)]
 fn pdf_page(bytes: &[u8], page: u32) -> std::io::Result<(Vec<u8>, u32)> {
     use std::io::Error;
     let run = |args: &[&str], limit| run_isolated(bytes, args, limit);

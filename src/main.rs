@@ -1,13 +1,20 @@
+#[cfg(unix)]
+use std::process::Command;
 mod archive;
 mod catalog;
 mod media;
+#[cfg(unix)]
 mod sync;
+#[cfg(unix)]
 mod tray;
 use archive::{CopyInfo, Entry, Result, Session};
+#[cfg(windows)]
+use native as sync;
+#[cfg(windows)]
+use native::{backup_job, compare_identity};
 use serde_json::Value;
 use std::{
     path::Path,
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -73,6 +80,7 @@ async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'stati
     });
     rx.await.map_err(|_| "Ошибка фоновой операции")?
 }
+#[cfg(unix)]
 fn backup_job(args: &[&str]) -> Result<Value> {
     let out = Command::new(archive::home().join(".local/bin/statusnik-backup"))
         .args(args)
@@ -206,6 +214,7 @@ async fn move_storage() -> Result<Value> {
     })
     .await
 }
+#[cfg(unix)]
 fn focus_niri(pid: Option<u32>) {
     if std::env::var_os("NIRI_SOCKET").is_some() {
         if let Ok(out) = Command::new("/usr/bin/niri")
@@ -223,6 +232,7 @@ fn focus_niri(pid: Option<u32>) {
         }
     }
 }
+#[cfg(unix)]
 fn main() {
     unsafe {
         libc::umask(0o077);
@@ -244,6 +254,7 @@ fn main() {
 }
 
 // Compare public recipients only. Neither identity path is passed in argv.
+#[cfg(unix)]
 fn compare_identity(path: &Path) -> Result<bool> {
     use std::{
         fs::File,

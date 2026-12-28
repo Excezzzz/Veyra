@@ -2,6 +2,9 @@ use super::*;
 use std::collections::BTreeSet;
 
 // Keep aliases and source paths out of process listings and desktop logs.
+#[cfg(windows)]
+use crate::native::node_job;
+#[cfg(unix)]
 fn node_job(args: &[&str]) -> Result<Value> {
     use std::{io::Write, process::Stdio};
     let mut child = Command::new(archive::home().join(".local/bin/statusnik-backup"))
@@ -44,6 +47,10 @@ pub(super) struct Setup {
     extra: Vec<(Entity<InputState>, Entity<InputState>)>,
     batch: Vec<(String, String)>,
     results: Vec<(String, bool, bool)>,
+    #[cfg(windows)]
+    user: Entity<InputState>,
+    #[cfg(windows)]
+    adapter: Entity<InputState>,
     alias: Entity<InputState>,
     addr: Entity<InputState>,
     direct: bool,
@@ -156,6 +163,10 @@ impl Setup {
             extra: vec![],
             batch: vec![],
             results: vec![],
+            #[cfg(windows)]
+            user:input(w,cx,"deploy"),
+            #[cfg(windows)]
+            adapter:input(w,cx,"WireGuard"),
             alias: input(w, cx, "web-01"),
             addr: input(w, cx, "192.0.2.10:22"),
             direct: false,
@@ -271,6 +282,8 @@ impl Desk {
             self.setup.pending = true;
         }
         let t = target.clone();
+        #[cfg(windows)]
+        let path=if path.is_empty(){"/".into()}else{path.replace('\\',"/")};
         let rel = path;
         self.job(
             cx,
@@ -637,6 +650,78 @@ impl Desk {
         }
         self.enter(panel, ("live-preview", self.epoch))
     }
+    fn setup_switch(
+        &self,
+        group: usize,
+        labels: [(&'static str, I); 2],
+        cx: &Context<Self>,
+    ) -> Div {
+        let selected = if group == 0 {
+            self.setup.direct
+        } else {
+            self.setup.native
+        };
+        let position = self
+            .motion
+            .mode_position(group, selected, self.prefs.speed());
+        let target = std::rc::Rc::new(std::cell::Cell::new(None::<Bounds<gpui::Pixels>>));
+        let paint = target.clone();
+        let ink = rgb(self.selection_color());
+        row()
+            .relative()
+            .flex_wrap()
+            .gap_1()
+            .children(labels.into_iter().enumerate().map(|(i, (text, icon))| {
+                let active = selected == (i == 1);
+                row()
+                    .id(("setup-mode", group * 2 + i))
+                    .px_3()
+                    .h(rems(2.1))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_size(rems(0.82))
+                    .text_color(rgb(if active { self.fg() } else { self.dim() }))
+                    .child(Icon::new(icon).size(rems(0.96)))
+                    .child(text)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if active || s.busy {
+                            return;
+                        }
+                        let from = s.motion.mode_position(group, selected, s.prefs.speed());
+                        s.motion.modes[group] =
+                            s.prefs.motion.then(|| (std::time::Instant::now(), from));
+                        if group == 0 {
+                            s.setup.direct = i == 1
+                        } else {
+                            s.setup.native = i == 1
+                        }
+                        cx.notify()
+                    }))
+            }))
+            .on_children_prepainted(move |bounds, _, _| {
+                if let [a, b, ..] = bounds.as_slice() {
+                    let mut r = *a;
+                    r.origin.x += (b.left() - a.left()) * position;
+                    r.origin.y += (b.top() - a.top()) * position;
+                    r.size.width += (b.size.width - a.size.width) * position;
+                    target.set(Some(r));
+                }
+            })
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, w, _| {
+                        if let Some(b) = paint.get() {
+                            w.paint_quad(
+                                gpui::outline(b, ink, Default::default()).corner_radii(px(6.)),
+                            );
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
     pub(super) fn setup_page(&self, cx: &Context<Self>) -> AnyElement {
         let form = &self.setup;
         if let Some(path) = &form.file {
@@ -824,6 +909,7 @@ impl Desk {
                                         s.job(
                                             cx,
                                             worker(|| {
+                                                #[cfg(unix)]
                                                 if sync::system(&[
                                                     "is-active",
                                                     "--quiet",
@@ -835,7 +921,9 @@ impl Desk {
                                                 Ok(())
                                             }),
                                             |s, _, _| {
+                                                #[cfg(unix)]
                                                 use std::os::unix::process::CommandExt;
+                                                #[cfg(unix)]
                                                 if let Ok(exe) = std::env::current_exe() {
                                                     let _ = Command::new(exe).exec();
                                                 }
@@ -1264,11 +1352,14 @@ impl Desk {
                 .when(form.extra.len()<15,|b|b.child(row().child(self.btn("another",self.tr("Add another server","Ещё сервер"),I::Plus,false,cx,|s,w,cx|{s.setup.extra.push((input(w,cx,"SSH"),input(w,cx,"IPv4:22")));cx.notify()}))))
                 .when(!form.extra.is_empty(),|b|b.child(self.muted(self.tr("Browse the first server. All servers receive the same paths and filters.","Выбор файлов на первом сервере. Пути и фильтры применятся ко всем серверам."))))
                 .child(div().pt_3().border_t_1().border_color(rgb(self.line())).font_weight(FontWeight::MEDIUM).child(self.tr("Connection mode","Способ подключения")))
-                .child(row().flex_wrap().child(self.btn("via-vpn","VPN + SSH",I::ShieldCheck,!form.direct,cx,|s,_,_|s.setup.direct=false))
-                    .child(self.btn("direct",self.tr("SSH without VPN","SSH без VPN"),I::Server,form.direct,cx,|s,_,_|s.setup.direct=true)))
+                .child(self.setup_switch(0,[("VPN + SSH",I::ShieldCheck),(self.tr("SSH without VPN","SSH без VPN"),I::Server)],cx))
                 .child(self.muted(if form.direct{self.tr("Uses existing SSH directly. No VPN route check. No ports will be opened.","Прямое соединение SSH без проверки маршрута VPN. Новые порты не открываются.")}else{self.tr("Only through the configured VPN. No direct fallback.","Только через выбранный VPN. При разрыве прямого подключения не будет.")}))
                 .child(div().pt_3().border_t_1().border_color(rgb(self.line())).font_weight(FontWeight::MEDIUM).child(self.tr("Collector","Сборщик копий")))
-                .child(row().child(self.btn("docker","Docker",I::Server,!form.native,cx,|s,_,_|s.setup.native=false)).child(self.btn("native",self.tr("Native","Нативный"),I::Monitor,form.native,cx,|s,_,_|s.setup.native=true)))
+                ;
+            #[cfg(windows)]
+            {body=body.child(row().gap_2().child(col().flex_1().gap_1().child(self.tr("SSH user","Пользователь SSH")).child(Input::new(&form.user).focus_bordered(false)))
+                .when(!form.direct,|r|r.child(col().flex_1().gap_1().child(self.tr("VPN adapter","Адаптер VPN")).child(Input::new(&form.adapter).focus_bordered(false)))));}
+            body=body.child(self.setup_switch(1,[("Docker",I::Server),(self.tr("Native","Нативный"),I::Monitor)],cx))
                 .child(self.muted(if form.native{self.tr("Requires bubblewrap and access to the files as the SSH user.","Нужны bubblewrap и права SSH-пользователя на чтение файлов.")}else{self.tr("Requires Docker access. Runs only during collection.","Нужен доступ к Docker. Контейнер запускается на время копирования.")}))
                 .child(row().justify_end().child(self.btn("connect",self.tr("Browse files","Выбрать файлы"),I::Folder,true,cx,|s,_,cx|{
                     let alias=s.setup.alias.read(cx).value().trim().to_string();
@@ -1284,6 +1375,8 @@ impl Desk {
                         }
                         batch.push((h,a))
                     }
+                    #[cfg(windows)]
+                    if let Err(e)=crate::native::connection(s.setup.user.read(cx).value().trim(),s.setup.adapter.read(cx).value().trim(),s.setup.direct){s.message=e;return}
                     s.setup.batch=batch;
                     s.setup.selected.clear();s.setup.estimate=None;s.browse_server(Target{alias,addr,direct:s.setup.direct,editing:false},String::new(),cx)
                 })));

@@ -1,5 +1,6 @@
 use crate::{
     browse::{self, Content, Preview, View},
+    locale::{russian, tr},
     plans::{self, Job, Plan, Schedule},
     store,
 };
@@ -8,16 +9,55 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use rfd::FileDialog;
 use std::{path::PathBuf, sync::mpsc, time::Instant};
 
+fn run_status(ok: bool) -> &'static str {
+    if ok {
+        tr("Verified", "Проверено")
+    } else {
+        tr("Failed", "Ошибка")
+    }
+}
+
+fn interval_label(hours: u64) -> String {
+    if hours == 0 {
+        tr("Manual", "Вручную").into()
+    } else if russian() {
+        match hours {
+            1 => "Каждый час".into(),
+            24 => "Раз в сутки".into(),
+            168 => "Раз в неделю".into(),
+            _ => format!("Каждые {hours} ч"),
+        }
+    } else {
+        format!("Every {hours} h")
+    }
+}
+
 fn format_size(n: u64) -> String {
     if n < 1024 {
-        format!("{n} B")
+        if russian() {
+            format!("{n} Б")
+        } else {
+            format!("{n} B")
+        }
     } else if n < 1048576 {
-        format!("{:.1} KiB", n as f64 / 1024.)
+        if russian() {
+            format!("{:.1} КиБ", n as f64 / 1024.)
+        } else {
+            format!("{:.1} KiB", n as f64 / 1024.)
+        }
     } else {
         if n >= 1 << 30 {
-            format!("{:.2} GiB", n as f64 / 1073741824.)
+            if russian() {
+                format!("{:.2} ГиБ", n as f64 / 1073741824.)
+            } else {
+                format!("{:.2} GiB", n as f64 / 1073741824.)
+            }
         } else {
-            format!("{:.1} MiB", n as f64 / 1048576.)
+            if russian() {
+                format!("{:.1} МиБ", n as f64 / 1048576.)
+            } else {
+                format!("{:.1} MiB", n as f64 / 1048576.)
+            }
         }
     }
 }
@@ -33,7 +73,66 @@ enum Done {
     Checked(usize, usize),
     Created(PathBuf),
 }
+fn history_chart(ui: &mut Ui, plan: &Plan, elapsed: f32) {
+    let samples: Vec<_> = plan.history.iter().take(28).rev().collect();
+    if samples.len() < 2 {
+        return;
+    }
+    let low = samples.iter().map(|h| h.size).min().unwrap();
+    let high = samples.iter().map(|h| h.size).max().unwrap();
+    let (frame, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 86.), egui::Sense::hover());
+    if !ui.is_rect_visible(frame) {
+        return;
+    }
+    let plot = frame.shrink2(egui::vec2(6., 7.));
+    let n = samples.len() - 1;
+    let point = |i: usize| {
+        let fraction = if high == low {
+            0.5
+        } else {
+            (samples[i].size - low) as f32 / (high - low) as f32
+        };
+        egui::pos2(
+            plot.left() + plot.width() * i as f32 / n as f32,
+            plot.bottom() - plot.height() * fraction,
+        )
+    };
+    let painter = ui.painter();
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    let ink = ui.visuals().text_color();
+    for y in [plot.top(), plot.center().y, plot.bottom()] {
+        painter.hline(plot.x_range(), y, line);
+    }
+    let progress = 1. - (1. - (elapsed / 0.55).clamp(0., 1.)).powi(3);
+    if progress < 1. {
+        ui.ctx().request_repaint();
+    }
+    let mut clip = frame;
+    clip.max.x = frame.left() + frame.width() * progress;
+    let stroke = painter.with_clip_rect(clip);
+    stroke.add(egui::Shape::line((0..=n).map(point).collect(), (1.7, ink)));
+    let active = response.hover_pos().map(|pos| {
+        (((pos.x - plot.left()) / plot.width()).clamp(0., 1.) * n as f32).round() as usize
+    });
+    let i = active.unwrap_or(n);
+    let pos = point(i);
+    if active.is_some() {
+        painter.vline(pos.x, plot.y_range(), line);
+        let sample = samples[i];
+        let name = sample
+            .path(plan)
+            .ok()
+            .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        response.on_hover_text(format!("{name}\n{}", format_size(sample.size)));
+    }
+    stroke.circle_filled(pos, 4., ink);
+    stroke.circle_filled(pos, 2., ui.visuals().panel_fill);
+}
+
 struct App {
+    batch: crate::batch::Panel,
     restore: crate::restore::Panel,
     sources: crate::sources::Panel,
     keep: usize,
@@ -68,8 +167,6 @@ struct App {
     start: Instant,
     speed: f32,
     dark: Option<bool>,
-    indicator: Option<(egui::Rect, egui::Rect, Instant)>,
-    current: Option<egui::Rect>,
     query: Option<String>,
     matches: Vec<usize>,
     removing: Option<usize>,
@@ -95,9 +192,16 @@ impl Default for App {
         let notice = schedule
             .as_ref()
             .err()
-            .map(|e| format!("Schedule unavailable · {e}"))
+            .map(|e| {
+                if russian() {
+                    format!("Расписание недоступно · {e}")
+                } else {
+                    format!("Schedule unavailable · {e}")
+                }
+            })
             .unwrap_or_default();
         Self {
+            batch: Default::default(),
             restore: Default::default(),
             sources: Default::default(),
             keep: 0,
@@ -132,8 +236,6 @@ impl Default for App {
             start: Instant::now(),
             speed,
             dark,
-            indicator: None,
-            current: None,
             query: None,
             matches: vec![],
             removing: None,
@@ -159,7 +261,7 @@ fn choice(
         }
         ui.add(
             egui::Label::new(if path.as_os_str().is_empty() {
-                "Not selected".into()
+                tr("Not selected", "Не выбрано").into()
             } else {
                 path.display().to_string()
             })
@@ -172,22 +274,31 @@ fn choice(
 impl App {
     fn overview(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Backup overview");
-            if ui.button("Connect server").clicked() {
+            ui.heading(tr("Backup overview", "Обзор резервных копий"));
+            if ui
+                .button(tr("Connect server", "Подключить сервер"))
+                .clicked()
+            {
                 self.load_job(Job::default());
                 self.fresh = true;
                 self.switch(1);
             }
-            if ui.button("Open snapshot").clicked() {
+            if ui.button(tr("Open snapshot", "Открыть снимок")).clicked() {
                 self.switch(0);
             }
         });
         let Some(s) = &self.schedule else { return };
         if s.plans.is_empty() {
             ui.add_space(28.);
-            ui.heading("Start with a recovery key");
-            ui.label("Choose or create an age identity, connect a server and save a plan.");
-            if ui.button("Open Keys").clicked() {
+            ui.heading(tr(
+                "Start with a recovery key",
+                "Начните с ключа восстановления",
+            ));
+            ui.label(tr(
+                "Choose or create an age identity, connect a server and save a plan.",
+                "Выберите или создайте ключ age, подключите сервер и сохраните план.",
+            ));
+            if ui.button(tr("Open Keys", "Открыть «Ключи»")).clicked() {
                 self.switch(2);
             }
             return;
@@ -208,14 +319,23 @@ impl App {
             1.
         };
         let fraction = 1. - (1. - (elapsed / 0.4).min(1.)).powi(3);
-        ui.label(format!(
-            "{} plans    ·    {} tracked    ·    {} failed last runs",
-            s.plans.len(),
-            format_size((total as f64 * fraction as f64) as u64),
-            failures
-        ));
+        ui.label(if russian() {
+            format!(
+                "Планов — {}    ·    Объём копий — {}    ·    Последних запусков с ошибкой — {}",
+                s.plans.len(),
+                format_size((total as f64 * fraction as f64) as u64),
+                failures
+            )
+        } else {
+            format!(
+                "{} plans    ·    {} tracked    ·    {} failed last runs",
+                s.plans.len(),
+                format_size((total as f64 * fraction as f64) as u64),
+                failures
+            )
+        });
         ui.weak(
-            "Last 28 days in UTC   ·   Filled squares mark successful runs. Red marks failures.",
+            tr("Last 28 days in UTC   ·   Filled squares mark successful runs. Red marks failures.", "Последние 28 дней по UTC   ·   Закрашены дни с успешными запусками, красным отмечены ошибки."),
         );
         let now = plans::now();
         let mut action = None;
@@ -233,7 +353,7 @@ impl App {
                                 .to_string_lossy(),
                         );
                         ui.weak(&p.note);
-                        if ui.button("Manage").clicked() {
+                        if ui.button(tr("Manage", "Настроить")).clicked() {
                             action = Some((i, None));
                         }
                     });
@@ -256,53 +376,63 @@ impl App {
                                 3.,
                                 color.gamma_multiply(f),
                             );
-                            response.on_hover_text(format!(
-                                "{} days ago · {}",
-                                27 - j,
-                                match result {
-                                    Some(true) => "Verified",
-                                    Some(false) => "Failed",
-                                    None => "No run",
+                            let status = match result {
+                                Some(ok) => run_status(ok),
+                                None => tr("No run", "Без запусков"),
+                            };
+                            let days = 27 - j;
+                            response.on_hover_text(if russian() {
+                                match days {
+                                    0 => format!("Сегодня · {status}"),
+                                    1 => format!("Вчера · {status}"),
+                                    _ => format!("{days} дн. назад · {status}"),
                                 }
-                            ));
+                            } else {
+                                format!("{days} days ago · {status}")
+                            });
                         }
                     });
-                    egui::CollapsingHeader::new("Recent runs")
+                    egui::CollapsingHeader::new(tr("Recent runs", "Последние запуски"))
                         .id_salt(("runs", i))
                         .show(ui, |ui| {
                             for (stamp, ok) in p.events.iter().take(20) {
-                                ui.label(format!(
-                                    "{} min ago    ·    {}",
-                                    now.saturating_sub(*stamp) / 60,
-                                    if *ok { "Verified" } else { "Failed" }
-                                ));
+                                let minutes = now.saturating_sub(*stamp) / 60;
+                                let status = run_status(*ok);
+                                ui.label(if russian() {
+                                    format!("{minutes} мин назад    ·    {status}")
+                                } else {
+                                    format!("{minutes} min ago    ·    {status}")
+                                });
                             }
                         });
+                    history_chart(ui, p, elapsed);
                     if elapsed < 0.41 {
                         ui.ctx().request_repaint();
                     }
-                    egui::CollapsingHeader::new(format!("Snapshot history ({})", p.history.len()))
-                        .id_salt(i)
-                        .show(ui, |ui| {
-                            for h in &p.history {
-                                if let Ok(path) = h.path(p) {
-                                    ui.horizontal(|ui| {
-                                        if ui.button("Open").clicked() {
-                                            action = Some((i, Some(path.clone())));
-                                        }
-                                        ui.label(format_size(h.size));
-                                        ui.add(
-                                            egui::Label::new(
-                                                path.file_name()
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    });
-                                }
+                    egui::CollapsingHeader::new(if russian() {
+                        format!("История снимков ({})", p.history.len())
+                    } else {
+                        format!("Snapshot history ({})", p.history.len())
+                    })
+                    .id_salt(i)
+                    .show(ui, |ui| {
+                        for h in &p.history {
+                            if let Ok(path) = h.path(p) {
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr("Open", "Открыть")).clicked() {
+                                        action = Some((i, Some(path.clone())));
+                                    }
+                                    ui.label(format_size(h.size));
+                                    ui.add(
+                                        egui::Label::new(
+                                            path.file_name().unwrap_or_default().to_string_lossy(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
                             }
-                        });
+                        }
+                    });
                 });
             }
         });
@@ -325,17 +455,17 @@ impl App {
     fn rotate_panel(&mut self, ui: &mut Ui) {
         let Some(s) = &self.schedule else { return };
         let mut start = None;
-        egui::CollapsingHeader::new("Change a plan’s recovery key").show(ui,|ui|{
-            ui.label("Re-encrypt tracked snapshots into an empty folder. The plan switches only after verification. Keep the old key for originals and untracked backups.");
+        egui::CollapsingHeader::new(tr("Change a plan’s recovery key", "Сменить ключ восстановления плана")).show(ui,|ui|{
+            ui.label(tr("Re-encrypt tracked snapshots into an empty folder. The plan switches only after verification. Keep the old key for originals and untracked backups.", "Снимки из истории будут заново зашифрованы в пустой папке. План перейдёт на новый ключ после проверки. Сохраните старый ключ для оригиналов и копий вне истории."));
             for (i,p) in s.plans.iter().enumerate(){
                 let name=p.job.profile.file_stem().unwrap_or_default().to_string_lossy();
-                if ui.selectable_label(self.rotation==Some(i),format!("{name} · {} tracked",p.history.len())).clicked(){self.rotation=Some(i);self.replacement.clear();self.destination.clear();self.offline=false;}
+                if ui.selectable_label(self.rotation==Some(i),if russian() { format!("{name} · снимков в истории — {}",p.history.len()) } else { format!("{name} · {} tracked",p.history.len()) }).clicked(){self.rotation=Some(i);self.replacement.clear();self.destination.clear();self.offline=false;}
             }
             if let Some(i)=self.rotation && let Some(p)=s.plans.get(i){
-                if choice(ui,"New age identity",&mut self.replacement,||FileDialog::new().pick_file()){self.offline=false;}
-                choice(ui,"Empty folder",&mut self.destination,||FileDialog::new().pick_folder());
-                ui.checkbox(&mut self.offline,"I saved a separate copy of the replacement key");
-                if ui.add_enabled(self.offline&&!p.history.is_empty()&&!self.replacement.as_os_str().is_empty()&&!self.destination.as_os_str().is_empty(),egui::Button::new("Re-encrypt and switch plan")).clicked(){start=Some(i);}
+                if choice(ui,tr("New age identity", "Новый ключ age"),&mut self.replacement,||FileDialog::new().pick_file()){self.offline=false;}
+                choice(ui,tr("Empty folder", "Пустая папка"),&mut self.destination,||FileDialog::new().pick_folder());
+                ui.checkbox(&mut self.offline,tr("I saved a separate copy of the replacement key", "У меня есть отдельная копия нового ключа"));
+                if ui.add_enabled(self.offline&&!p.history.is_empty()&&!self.replacement.as_os_str().is_empty()&&!self.destination.as_os_str().is_empty(),egui::Button::new(tr("Re-encrypt and switch plan", "Перешифровать и сменить ключ"))).clicked(){start=Some(i);}
             }
         });
         if let Some(i) = start {
@@ -343,16 +473,20 @@ impl App {
             let key = self.replacement.clone();
             let dir = self.destination.clone();
             self.rotation = None;
-            self.start(ui.ctx(), "Re-encrypting and verifying…", move || {
-                let result = (|| -> Result<Job> {
-                    let mut next = s.plans.clone();
-                    next[i] = next[i].rekey(&key, &dir)?;
-                    let job = next[i].job.clone();
-                    s.save(next)?;
-                    Ok(job)
-                })();
-                Ok(Done::Rekey(s, result))
-            });
+            self.start(
+                ui.ctx(),
+                tr("Re-encrypting and verifying…", "Перешифрование и проверка…"),
+                move || {
+                    let result = (|| -> Result<Job> {
+                        let mut next = s.plans.clone();
+                        next[i] = next[i].rekey(&key, &dir)?;
+                        let job = next[i].job.clone();
+                        s.save(next)?;
+                        Ok(job)
+                    })();
+                    Ok(Done::Rekey(s, result))
+                },
+            );
         }
     }
 
@@ -398,99 +532,123 @@ impl App {
         ctx.set_visuals(v);
     }
 
-    fn navigation(&mut self, ui: &mut Ui) {
-        let mut tabs = [egui::Rect::NOTHING; 8];
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = if ui.available_width() < 750. {
-                10.
-            } else {
-                18.
-            };
-            for (i, title) in [
-                (7, "Overview"),
-                (4, "Plans"),
-                (1, "Server"),
-                (3, "Files"),
-                (5, "Sources"),
-                (0, "Snapshots"),
-                (6, "Restore"),
-                (2, "Keys"),
-            ] {
-                let text = RichText::new(title).size(if ui.max_rect().width() < 750. {
-                    14.
-                } else {
-                    16.
-                });
-                let text = if self.tab == i {
-                    text.strong()
-                } else {
-                    text.weak()
-                };
-                let b = ui.add_enabled(
-                    self.task.is_none() && !self.restore.busy() && !self.sources.busy(),
-                    egui::Button::new(text).frame(false),
-                );
-                if b.clicked() && self.tab != i {
-                    self.switch(i);
-                }
-                tabs[i] = b.rect;
-            }
-        });
-        let active = tabs[self.tab];
-        let now = Instant::now();
-        let slider = self.indicator.get_or_insert((active, active, now));
-        if slider.1 != active {
-            slider.0 = self.current.unwrap_or(active);
-            slider.1 = active;
-            slider.2 = now;
-        }
-        let t = if self.speed == 0. {
-            1.
-        } else {
-            (slider.2.elapsed().as_secs_f32() * self.speed / 0.235).min(1.)
-        };
-        let edge = |a: f32, b: f32, leading: bool| {
-            let p = if leading {
-                (t / 0.88).min(1.)
-            } else {
-                ((t - 0.09) / 0.91).max(0.)
-            };
-            a + (b - a) * (1. - (1. - p).powi(3))
-        };
-        let rightward = slider.0.center().x < active.center().x;
-        let mut rect = active;
-        rect.min.x = edge(slider.0.min.x, active.min.x, !rightward);
-        rect.max.x = edge(slider.0.max.x, active.max.x, rightward);
-        self.current = Some(rect);
-        if t < 1. {
-            ui.ctx().request_repaint();
-        }
-        let y = active.bottom() + 6.;
-        ui.painter().hline(
-            ui.min_rect().left()..=ui.max_rect().right(),
-            y,
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
-        ui.painter().hline(
-            rect.left()..=rect.right(),
-            y,
-            (2., ui.visuals().text_color()),
-        );
-        ui.add_space(16.);
+    fn navigation(&mut self, ctx: &egui::Context) {
+        let compact = ctx.screen_rect().width() < 950.;
+        let width = if compact { 52. } else { 168. };
+        let enabled = self.task.is_none()
+            && !self.batch.busy()
+            && !self.restore.busy()
+            && !self.sources.busy();
+        egui::SidePanel::left("navigation")
+            .exact_width(width)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add_space(12.);
+                ui.spacing_mut().item_spacing.y = 5.;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let origin = ui.cursor().min;
+                        let mut target = None;
+                        let row_width = ui.available_width();
+                        let mut row = |ui: &mut Ui, title: &str, short: &str, selected: bool| {
+                            let caption = if compact { short } else { title };
+                            let text = RichText::new(caption).size(15.);
+                            let button =
+                                egui::Button::new(if selected { text.strong() } else { text })
+                                    .frame(false)
+                                    .truncate()
+                                    .min_size(egui::vec2(row_width, 34.));
+                            let b = ui.add_enabled(enabled, button).on_hover_text(title);
+                            if selected {
+                                target = Some(b.rect);
+                            }
+                            b.clicked()
+                        };
+                        let node = self.tab == 1
+                            && !self.fresh
+                            && self.schedule.as_ref().is_some_and(|s| {
+                                s.plans.iter().any(|p| p.job.profile == self.job.profile)
+                            });
+                        for (i, title, icon) in [
+                            (7, tr("Overview", "Обзор"), "⌂"),
+                            (4, tr("Plans", "Планы"), "≡"),
+                            (1, tr("Server", "Сервер"), "+"),
+                            (3, tr("Files", "Файлы"), "▤"),
+                            (5, tr("Sources", "Источники"), "⇄"),
+                            (0, tr("Snapshots", "Снимки"), "◷"),
+                            (6, tr("Restore", "Восстановление"), "↶"),
+                            (2, tr("Keys", "Ключи"), "⚿"),
+                        ] {
+                            if row(ui, title, icon, self.tab == i && !node)
+                                && (self.tab != i || self.preview.is_some())
+                            {
+                                self.switch(i);
+                            }
+                        }
+                        let mut edit = None;
+                        if let Some(s) = &self.schedule
+                            && !s.plans.is_empty()
+                        {
+                            ui.separator();
+                            if !compact {
+                                ui.weak(tr("Servers", "Серверы"));
+                            }
+                            for p in &s.plans {
+                                let name = p
+                                    .job
+                                    .profile
+                                    .file_stem()
+                                    .unwrap_or_default()
+                                    .to_string_lossy();
+                                let initials =
+                                    name.chars().take(2).collect::<String>().to_uppercase();
+                                let active = node && self.job.profile == p.job.profile;
+                                if row(ui, &name, &initials, active) && !active {
+                                    edit = Some(p.clone());
+                                }
+                            }
+                        }
+                        if let Some(p) = edit {
+                            self.edit_plan(p);
+                        }
+                        if let Some(rect) = target {
+                            let dy = rect.top() - origin.y;
+                            let top = crate::motion::travel(ui, "rail", dy, self.speed);
+                            ui.painter().rect_stroke(
+                                rect.translate(egui::vec2(0., top - dy)),
+                                7.,
+                                (1., ui.visuals().strong_text_color()),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    });
+            });
     }
-
     fn open_path(&mut self, ctx: &egui::Context, path: String) {
         let job = self.job.clone();
         let setup = self.fresh.then(|| self.setup.clone());
-        self.start(ctx, "Reading over VPN…", move || {
-            Ok(Done::View(job.browse(path, setup)?))
-        });
+        self.start(
+            ctx,
+            if job.direct {
+                tr("Reading over SSH…", "Чтение через SSH…")
+            } else {
+                tr("Reading over VPN…", "Чтение через VPN…")
+            },
+            move || Ok(Done::View(job.browse(path, setup)?)),
+        );
     }
     fn remote(&mut self, ui: &mut Ui) {
         if !self.fresh && self.job.profile.as_os_str().is_empty() {
-            ui.heading("Browse a Linux server");
-            ui.label("Choose a profile, SSH user and VPN adapter under Server first.");
-            if ui.button("Set up connection").clicked() {
+            ui.heading(tr("Browse a Linux server", "Файлы сервера Linux"));
+            ui.label(tr(
+                "Choose a profile and connection under Server first.",
+                "Сначала настройте подключение на вкладке «Сервер».",
+            ));
+            if ui
+                .button(tr("Set up connection", "Настроить подключение"))
+                .clicked()
+            {
                 self.switch(1);
             }
             return;
@@ -509,12 +667,24 @@ impl App {
                         .to_string_lossy(),
                 );
             }
-            ui.weak(format!("{}   ·   {}", self.job.user, self.job.adapter));
+            ui.weak(format!(
+                "{}   ·   {}",
+                self.job.user,
+                if self.job.direct {
+                    tr("Direct SSH", "Прямой SSH")
+                } else {
+                    &self.job.adapter
+                }
+            ));
             if ui
                 .button(if self.fresh {
-                    format!("Review ({})", self.setup.paths.len())
+                    if russian() {
+                        format!("Проверить выбор ({})", self.setup.paths.len())
+                    } else {
+                        format!("Review ({})", self.setup.paths.len())
+                    }
                 } else {
-                    "Connection".into()
+                    tr("Connection", "Подключение").into()
                 })
                 .clicked()
             {
@@ -525,7 +695,7 @@ impl App {
             if ui
                 .add_enabled(
                     self.directory != "/" && !self.directory.is_empty(),
-                    egui::Button::new("Up"),
+                    egui::Button::new(tr("Up", "Вверх")),
                 )
                 .clicked()
             {
@@ -542,7 +712,7 @@ impl App {
                     .desired_width((ui.available_width() - 100.).max(60.))
                     .hint_text("/var/log"),
             );
-            if ui.button("Open").clicked()
+            if ui.button(tr("Open", "Открыть")).clicked()
                 || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 open = Some(self.address.clone());
@@ -551,9 +721,14 @@ impl App {
         if !self.directory.is_empty() {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.filter).hint_text("Filter this folder"),
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text(tr("Filter this folder", "Фильтр по папке")),
                 );
-                ui.weak(format!("{} entries", self.rows.len()));
+                ui.weak(if russian() {
+                    format!("Элементов — {}", self.rows.len())
+                } else {
+                    format!("{} entries", self.rows.len())
+                });
                 ui.add(egui::Label::new(&self.directory).truncate())
                     .on_hover_text(&self.directory);
             });
@@ -575,7 +750,7 @@ impl App {
                             ui.add_sized(
                                 [85., 28.],
                                 egui::Label::new(if *dir {
-                                    "Folder".into()
+                                    tr("Folder", "Папка").into()
                                 } else {
                                     format_size(*size)
                                 }),
@@ -584,7 +759,7 @@ impl App {
                                 let mut checked = self.setup.paths.contains(&path);
                                 if ui
                                     .checkbox(&mut checked, "")
-                                    .on_hover_text("Include in backup")
+                                    .on_hover_text(tr("Include in backup", "Включить в копию"))
                                     .changed()
                                 {
                                     toggle = Some(path.clone());
@@ -603,14 +778,20 @@ impl App {
                             {
                                 open = Some(path.clone());
                             }
-                            if ui.small_button("Copy path").clicked() {
+                            if ui
+                                .small_button(tr("Copy path", "Копировать путь"))
+                                .clicked()
+                            {
                                 ui.ctx().copy_text(path);
                             }
                         });
                     }
                 });
         } else {
-            ui.weak("Enter a file or folder path. Only regular files and directories are shown.");
+            ui.weak(tr(
+                "Enter a file or folder path. Only regular files and directories are shown.",
+                "Введите путь к файлу или папке. Видны только обычные файлы и папки.",
+            ));
         }
         if let Some(path) = toggle {
             self.confirm = false;
@@ -628,14 +809,14 @@ impl App {
         let Some(p) = &mut self.preview else { return };
         let close = ui
             .horizontal(|ui| {
-                let close = ui.button("Back").clicked()
+                let close = ui.button(tr("Back", "Назад")).clicked()
                     || ui.input(|i| {
                         i.key_pressed(egui::Key::Escape)
                             || i.pointer.button_clicked(egui::PointerButton::Extra1)
                     });
                 ui.add(egui::Label::new(&p.name).truncate())
                     .on_hover_text(&p.name);
-                if ui.button("Copy path").clicked() {
+                if ui.button(tr("Copy path", "Копировать путь")).clicked() {
                     ui.ctx().copy_text(p.name.clone());
                 }
                 close
@@ -649,9 +830,18 @@ impl App {
             return;
         }
         if p.masked {
-            ui.heading("This file may contain credentials");
-            ui.label("Reveal only if nobody else can see your screen.");
-            if ui.button("Reveal content").clicked() {
+            ui.heading(tr(
+                "This file may contain credentials",
+                "Файл может содержать учётные данные",
+            ));
+            ui.label(tr(
+                "Reveal only if nobody else can see your screen.",
+                "Открывайте содержимое, только если никто больше не видит экран.",
+            ));
+            if ui
+                .button(tr("Reveal content", "Показать содержимое"))
+                .clicked()
+            {
                 p.masked = false;
             }
             return;
@@ -672,7 +862,10 @@ impl App {
                 }
                 Content::Pdf(_) => unreachable!(),
                 Content::Unsupported => {
-                    ui.label("Preview unavailable for this file format.");
+                    ui.label(tr(
+                        "Preview unavailable for this file format.",
+                        "Просмотр этого формата недоступен.",
+                    ));
                 }
                 Content::Image(img) => {
                     let tex = self.texture.get_or_insert_with(|| {
@@ -723,15 +916,19 @@ impl App {
         let Some(mut schedule) = self.schedule.take() else {
             return;
         };
-        self.start(ctx, "Running saved backup…", move || {
-            let result = schedule.execute(i);
-            Ok(Done::Scheduled(schedule, result))
-        });
+        self.start(
+            ctx,
+            tr("Running saved backup…", "Запуск сохранённого плана…"),
+            move || {
+                let result = schedule.execute(i);
+                Ok(Done::Scheduled(schedule, result))
+            },
+        );
     }
     fn plans(&mut self, ui: &mut Ui) {
-        ui.heading("Backup plans");
-        ui.label("Due plans run one at a time while Veyra is open. Missed runs catch up once.");
-        if ui.button("Add a server").clicked() {
+        ui.heading(tr("Backup plans", "Планы резервного копирования"));
+        ui.label(tr("Due plans run one at a time while Veyra is open. Missed runs catch up once.", "Пока Veyra открыта, планы выполняются по очереди. Пропущенные запуски восполняются один раз."));
+        if ui.button(tr("Add a server", "Добавить сервер")).clicked() {
             self.load_job(Job::default());
             self.interval = 0;
             self.fresh = true;
@@ -740,9 +937,9 @@ impl App {
         }
         let Some(schedule) = &self.schedule else {
             ui.label(if self.task.is_some() {
-                "Backup in progress…"
+                tr("Backup in progress…", "Создание копии…")
             } else {
-                "Schedule unavailable. Close other Veyra instances and reopen."
+                tr("Schedule unavailable. Close other Veyra instances and reopen.", "Расписание недоступно. Закройте другие экземпляры Veyra и перезапустите приложение.")
             });
             return;
         };
@@ -761,33 +958,37 @@ impl App {
                                 .unwrap_or_default()
                                 .to_string_lossy(),
                         );
+                        let interval = interval_label(p.interval);
                         ui.label(if p.interval == 0 {
-                            "Manual".into()
+                            interval
                         } else {
-                            format!(
-                                "Every {} h   ·   next in {} min",
-                                p.interval,
-                                p.due.saturating_sub(now).div_ceil(60)
-                            )
+                            let minutes = p.due.saturating_sub(now).div_ceil(60);
+                            if russian() {
+                                format!("{interval}   ·   запуск через {minutes} мин")
+                            } else {
+                                format!("{interval}   ·   next in {minutes} min")
+                            }
                         });
                         if let Some((at, ok)) = p.last {
-                            ui.label(format!(
-                                "{}   ·   {} min ago",
-                                if ok { "Verified" } else { "Failed" },
-                                now.saturating_sub(at) / 60
-                            ));
+                            let status = run_status(ok);
+                            let minutes = now.saturating_sub(at) / 60;
+                            ui.label(if russian() {
+                                format!("{status}   ·   {minutes} мин назад")
+                            } else {
+                                format!("{status}   ·   {minutes} min ago")
+                            });
                         }
                     });
                     ui.add(egui::Label::new(p.job.folder.display().to_string()).truncate());
                     ui.horizontal_wrapped(|ui| {
                         for (a, text) in [
-                            "Edit",
-                            "Run now",
-                            "Latest backup",
+                            tr("Edit", "Изменить"),
+                            tr("Run now", "Запустить"),
+                            tr("Latest backup", "Последняя копия"),
                             if self.removing == Some(i) {
-                                "Confirm removal"
+                                tr("Confirm removal", "Подтвердить удаление")
                             } else {
-                                "Remove"
+                                tr("Remove", "Удалить")
                             },
                         ]
                         .iter()
@@ -825,8 +1026,18 @@ impl App {
                     let mut next = schedule.plans.clone();
                     next.remove(i);
                     self.notice = match self.schedule.as_mut().unwrap().save(next) {
-                        Ok(()) => "Plan removed. Backups kept.".into(),
-                        Err(e) => e.to_string(),
+                        Ok(()) => tr(
+                            "Plan removed. Backups kept.",
+                            "План удалён. Копии сохранены.",
+                        )
+                        .into(),
+                        Err(e) => {
+                            if russian() {
+                                format!("Не удалось удалить план · {e}")
+                            } else {
+                                e.to_string()
+                            }
+                        }
                     };
                 }
             }
@@ -863,7 +1074,10 @@ impl App {
         let Some(rx) = &self.task else { return };
         let result = match rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err(anyhow::anyhow!("Operation interrupted")),
+            Err(_) => Err(anyhow::anyhow!(tr(
+                "Operation interrupted",
+                "Операция прервана"
+            ))),
             Ok(r) => r,
         };
         self.task = None;
@@ -873,29 +1087,65 @@ impl App {
                 match result {
                     Ok(job) => {
                         self.load_job(job);
-                        "Plan switched. Keep your old identity and original archives.".into()
+                        tr(
+                            "Plan switched. Keep your old identity and original archives.",
+                            "Ключ плана изменён. Сохраните старый ключ и исходные архивы.",
+                        )
+                        .into()
                     }
                     Err(e) => {
-                        format!("Plan unchanged. Check the destination for partial copies. {e:#}")
+                        if russian() {
+                            format!(
+                                "План не изменён. Проверьте, остались ли в целевой папке неполные копии. {e:#}"
+                            )
+                        } else {
+                            format!(
+                                "Plan unchanged. Check the destination for partial copies. {e:#}"
+                            )
+                        }
                     }
                 }
             }
-            Ok(Done::Trial) => "Trial verified. Temporary backup removed.".into(),
+            Ok(Done::Trial) => tr(
+                "Trial verified. Temporary backup removed.",
+                "Пробная копия проверена и удалена.",
+            )
+            .into(),
             Ok(Done::Installed(job, trial)) => {
                 self.load_job(job);
                 self.switch(1);
                 match trial {
-                    Ok(()) => "Installed and verified. Save a plan to enable scheduling.".into(),
-                    Err(e) => format!("Worker installed. Trial failed · {e}"),
+                    Ok(()) => tr(
+                        "Installed and verified. Save a plan to enable scheduling.",
+                        "Модуль установлен и проверен. Сохраните план для запуска по расписанию.",
+                    )
+                    .into(),
+                    Err(e) => {
+                        if russian() {
+                            format!("Модуль установлен. Ошибка пробного копирования · {e}")
+                        } else {
+                            format!("Worker installed. Trial failed · {e}")
+                        }
+                    }
                 }
             }
             Ok(Done::Scheduled(schedule, result)) => {
                 self.schedule = Some(schedule);
                 match result {
-                    Ok(p) => format!("Backup verified · {}", p.display()),
+                    Ok(p) => {
+                        if russian() {
+                            format!("Копия проверена · {}", p.display())
+                        } else {
+                            format!("Backup verified · {}", p.display())
+                        }
+                    }
                     Err(e) => {
-                        self.paused = e.to_string().contains("Schedule paused");
-                        format!("Plan failed · {e}")
+                        self.paused = self.schedule.as_ref().is_some_and(|s| s.paused);
+                        if russian() {
+                            format!("Ошибка выполнения плана · {e}")
+                        } else {
+                            format!("Plan failed · {e}")
+                        }
                     }
                 }
             }
@@ -907,13 +1157,17 @@ impl App {
                         self.address = path;
                         self.rows = rows;
                         self.filter.clear();
-                        format!("{} entries", self.rows.len())
+                        if russian() {
+                            format!("Элементов — {}", self.rows.len())
+                        } else {
+                            format!("{} entries", self.rows.len())
+                        }
                     }
                     View::File(p) => {
                         if self.tab == 0 || self.tab == 3 {
                             self.preview = Some(p);
                         }
-                        "File read successfully".into()
+                        tr("File read successfully", "Файл успешно прочитан").into()
                     }
                 }
             }
@@ -923,19 +1177,45 @@ impl App {
                 self.query = None;
                 self.files = index.into_iter().collect();
                 self.start = Instant::now();
-                format!("Verified   ·   {} files", self.files.len())
+                if russian() {
+                    format!("Проверено   ·   Файлов — {}", self.files.len())
+                } else {
+                    format!("Verified   ·   {} files", self.files.len())
+                }
             }
             Ok(Done::Created(path)) => {
                 self.archive = path;
                 self.files.clear();
                 self.switch(0);
-                format!("Backup verified and saved to {}", self.archive.display())
+                if russian() {
+                    format!("Копия проверена и сохранена в {}", self.archive.display())
+                } else {
+                    format!("Backup verified and saved to {}", self.archive.display())
+                }
             }
-            Ok(Done::Compared(true)) => "The selected keys match".into(),
-            Ok(Done::Compared(false)) => "Different keys. Check your offline copy.".into(),
-            Ok(Done::Checked(n, total)) => format!("{n} of {total} snapshots verified"),
-            Ok(Done::Exported) => "File exported successfully".into(),
-            Err(e) => format!("Could not finish   ·   {e}"),
+            Ok(Done::Compared(true)) => {
+                tr("The selected keys match", "Выбранные ключи совпадают").into()
+            }
+            Ok(Done::Compared(false)) => tr(
+                "Different keys. Check your offline copy.",
+                "Ключи различаются. Проверьте автономную копию.",
+            )
+            .into(),
+            Ok(Done::Checked(n, total)) => {
+                if russian() {
+                    format!("Проверено снимков — {n} из {total}")
+                } else {
+                    format!("{n} of {total} snapshots verified")
+                }
+            }
+            Ok(Done::Exported) => tr("File exported successfully", "Файл экспортирован").into(),
+            Err(e) => {
+                if russian() {
+                    format!("Не удалось завершить операцию   ·   {e}")
+                } else {
+                    format!("Could not finish   ·   {e}")
+                }
+            }
         };
     }
     fn keys(&mut self, ui: &mut Ui) {
@@ -943,29 +1223,38 @@ impl App {
         if self.task.is_some() {
             return;
         }
-        ui.heading("Recovery checks");
-        ui.label("Compare your offline identity with the selected key, or test several snapshots without exporting files.");
+        ui.heading(tr("Recovery checks", "Проверка ключей и снимков"));
+        ui.label(tr("Compare your offline identity with the selected key, or test several snapshots without exporting files.", "Сравните автономную копию ключа с выбранным ключом или проверьте несколько снимков без экспорта файлов."));
         if let Some(fp) = &self.fingerprint {
             ui.horizontal(|ui| {
                 ui.monospace(fp);
-                if ui.button("Copy fingerprint").clicked() {
+                if ui
+                    .button(tr("Copy fingerprint", "Копировать отпечаток"))
+                    .clicked()
+                {
                     ui.ctx().copy_text(fp.clone())
                 }
             });
         }
         let key = self.job.key.clone();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Check offline copy…").clicked()
+            if ui
+                .button(tr("Check offline copy…", "Сверить копию ключа…"))
+                .clicked()
                 && let Some(path) = FileDialog::new().pick_file()
             {
                 let key = key.clone();
-                self.start(ui.ctx(), "Comparing identities…", move || {
-                    Ok(Done::Compared(store::compare(&key, &path)?))
-                });
+                self.start(
+                    ui.ctx(),
+                    tr("Comparing identities…", "Сравнение ключей…"),
+                    move || Ok(Done::Compared(store::compare(&key, &path)?)),
+                );
             }
-            if ui.button("Verify snapshots…").clicked()
+            if ui
+                .button(tr("Verify snapshots…", "Проверить снимки…"))
+                .clicked()
                 && let Some(paths) = FileDialog::new()
-                    .add_filter("Encrypted snapshots", &["age"])
+                    .add_filter(tr("Encrypted snapshots", "Зашифрованные снимки"), &["age"])
                     .pick_files()
             {
                 self.start = Instant::now();
@@ -984,21 +1273,25 @@ impl App {
                 let (tx, rx) = mpsc::channel();
                 self.progress = Some(rx);
                 let ctx = ui.ctx().clone();
-                self.start(ui.ctx(), "Verifying snapshots…", move || {
-                    let id = store::identity(&key)?;
-                    let mut passed = 0;
-                    for (i, p) in paths.iter().enumerate() {
-                        let ok = store::scan(p, &id, None).is_ok();
-                        if ok {
-                            passed += 1
+                self.start(
+                    ui.ctx(),
+                    tr("Verifying snapshots…", "Проверка снимков…"),
+                    move || {
+                        let id = store::identity(&key)?;
+                        let mut passed = 0;
+                        for (i, p) in paths.iter().enumerate() {
+                            let ok = store::scan(p, &id, None).is_ok();
+                            if ok {
+                                passed += 1
+                            }
+                            if tx.send((i, ok)).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
                         }
-                        if tx.send((i, ok)).is_err() {
-                            break;
-                        }
-                        ctx.request_repaint();
-                    }
-                    Ok(Done::Checked(passed, paths.len()))
-                });
+                        Ok(Done::Checked(passed, paths.len()))
+                    },
+                );
             }
         });
         if !self.checks.is_empty() {
@@ -1011,7 +1304,11 @@ impl App {
             } else {
                 fraction
             };
-            ui.add(egui::ProgressBar::new(value).text(format!("{done} / {total} checked")));
+            ui.add(egui::ProgressBar::new(value).text(if russian() {
+                format!("Проверено {done} из {total}")
+            } else {
+                format!("{done} / {total} checked")
+            }));
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (i, (name, result)) in self.checks.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -1019,11 +1316,11 @@ impl App {
                         ui.add_sized(
                             [110., 24.],
                             egui::Label::new(match result {
-                                Some(true) => "Verified",
-                                Some(false) => "Failed",
-                                None if self.task.is_none() => "Not checked",
-                                None if i == done => "Checking…",
-                                None => "Queued",
+                                Some(true) => tr("Verified", "Проверено"),
+                                Some(false) => tr("Failed", "Ошибка"),
+                                None if self.task.is_none() => tr("Not checked", "Не проверено"),
+                                None if i == done => tr("Checking…", "Проверка…"),
+                                None => tr("Queued", "В очереди"),
                             }),
                         );
                         ui.add(egui::Label::new(name).truncate());
@@ -1033,11 +1330,16 @@ impl App {
         }
     }
     fn snapshots(&mut self, ui: &mut Ui) {
-        if choice(ui, "Choose snapshot", &mut self.archive, || {
-            FileDialog::new()
-                .add_filter("Encrypted snapshot", &["age"])
-                .pick_file()
-        }) {
+        if choice(
+            ui,
+            tr("Choose snapshot", "Выбрать снимок"),
+            &mut self.archive,
+            || {
+                FileDialog::new()
+                    .add_filter(tr("Encrypted snapshot", "Зашифрованный снимок"), &["age"])
+                    .pick_file()
+            },
+        ) {
             self.files.clear();
             self.notice.clear();
         }
@@ -1045,21 +1347,25 @@ impl App {
             if ui
                 .add_enabled(
                     !self.archive.as_os_str().is_empty() && !self.job.key.as_os_str().is_empty(),
-                    egui::Button::new("Verify and open"),
+                    egui::Button::new(tr("Verify and open", "Проверить и открыть")),
                 )
                 .clicked()
             {
                 let path = self.archive.clone();
                 let key = self.job.key.clone();
                 self.files.clear();
-                self.start(ui.ctx(), "Verifying archive…", move || {
-                    let index = store::scan(&path, &store::identity(&key)?, None)?;
-                    Ok(Done::Loaded(path, index))
-                });
+                self.start(
+                    ui.ctx(),
+                    tr("Verifying archive…", "Проверка архива…"),
+                    move || {
+                        let index = store::scan(&path, &store::identity(&key)?, None)?;
+                        Ok(Done::Loaded(path, index))
+                    },
+                );
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search files or folders")
+                    .hint_text(tr("Search files or folders", "Поиск файлов и папок"))
                     .desired_width(f32::INFINITY),
             );
         });
@@ -1067,9 +1373,18 @@ impl App {
         if self.files.is_empty() {
             ui.add_space(45.);
             ui.vertical_centered(|ui| {
-                ui.heading("Open an encrypted snapshot");
-                ui.label("Choose your age identity and a .tar.gz.age backup.");
-                ui.weak("Only the selected file is written to disk on export.");
+                ui.heading(tr(
+                    "Open an encrypted snapshot",
+                    "Открыть зашифрованный снимок",
+                ));
+                ui.label(tr(
+                    "Choose your age identity and a .tar.gz.age backup.",
+                    "Выберите ключ age и резервную копию .tar.gz.age.",
+                ));
+                ui.weak(tr(
+                    "Only the selected file is written to disk on export.",
+                    "При экспорте на диск записывается только выбранный файл.",
+                ));
             });
             return;
         }
@@ -1085,7 +1400,7 @@ impl App {
             self.query = Some(self.search.clone());
         }
         if self.matches.is_empty() {
-            ui.label("No matching files");
+            ui.label(tr("No matching files", "Файлы не найдены"));
             return;
         }
         let t = if self.speed == 0. {
@@ -1109,7 +1424,11 @@ impl App {
                         let p = ((t - 0.12 * row as f32 / len as f32) / 0.17).clamp(0., 1.);
                         ui.multiply_opacity(1. - 0.65 * (1. - p).powi(3));
                         ui.add_sized(
-                            [(ui.available_width() - 390.).max(60.), 30.],
+                            [
+                                (ui.available_width() - if russian() { 460. } else { 390. })
+                                    .max(60.),
+                                30.,
+                            ],
                             egui::Label::new(name).truncate().halign(egui::Align::LEFT),
                         )
                         .on_hover_text(name);
@@ -1119,17 +1438,26 @@ impl App {
                                 egui::emath::format_with_decimals_in_range(
                                     *size as f64 / 1024.,
                                     1..=1,
-                                ) + " KiB",
+                                ) + tr(" KiB", " КиБ"),
                             ),
                         );
                         preview = ui
-                            .add_enabled(*size <= store::LIMIT, egui::Button::new("Preview"))
-                            .on_disabled_hover_text("Preview limit is 8 MiB")
+                            .add_enabled(
+                                *size <= store::LIMIT,
+                                egui::Button::new(tr("Preview", "Просмотр")),
+                            )
+                            .on_disabled_hover_text(tr(
+                                "Preview limit is 8 MiB",
+                                "Доступен просмотр файлов до 8 МиБ",
+                            ))
                             .clicked();
-                        export = ui.button("Export…").clicked();
+                        export = ui.button(tr("Export…", "Экспорт…")).clicked();
                         restore = ui
-                            .button("Restore…")
-                            .on_hover_text("Review this file for server recovery")
+                            .button(tr("Restore…", "Восстановить…"))
+                            .on_hover_text(tr(
+                                "Review this file for server recovery",
+                                "Проверить файл перед восстановлением на сервере",
+                            ))
                             .clicked();
                     });
                     if restore {
@@ -1142,24 +1470,35 @@ impl App {
                         let key = self.job.key.clone();
                         let name = name.clone();
                         let path = self.archive.clone();
-                        self.start(ui.ctx(), "Verifying and reading…", move || {
-                            let bytes = store::preview(&path, &store::identity(&key)?, &name)?;
-                            Ok(Done::View(View::File(Preview::new(name, bytes)?)))
-                        });
+                        self.start(
+                            ui.ctx(),
+                            tr("Verifying and reading…", "Проверка и чтение…"),
+                            move || {
+                                let bytes = store::preview(&path, &store::identity(&key)?, &name)?;
+                                Ok(Done::View(View::File(Preview::new(name, bytes)?)))
+                            },
+                        );
                         break;
                     }
                     if export
                         && let Some(dest) = FileDialog::new()
-                            .set_title("Export unencrypted file to a new path")
+                            .set_title(tr(
+                                "Export unencrypted file to a new path",
+                                "Сохранить незашифрованный файл по новому пути",
+                            ))
                             .save_file()
                     {
                         let name = name.clone();
                         let path = self.archive.clone();
                         let key = self.job.key.clone();
-                        self.start(ui.ctx(), "Checking and exporting…", move || {
-                            store::scan(&path, &store::identity(&key)?, Some((&name, &dest)))?;
-                            Ok(Done::Exported)
-                        });
+                        self.start(
+                            ui.ctx(),
+                            tr("Checking and exporting…", "Проверка и экспорт…"),
+                            move || {
+                                store::scan(&path, &store::identity(&key)?, Some((&name, &dest)))?;
+                                Ok(Done::Exported)
+                            },
+                        );
                         break;
                     }
                 }
@@ -1167,23 +1506,38 @@ impl App {
     }
     fn connect(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Select files on server").clicked() {
+            if ui
+                .button(tr("Select files on server", "Выбрать файлы на сервере"))
+                .clicked()
+            {
                 self.switch(3);
                 self.open_path(ui.ctx(), "/".into());
             }
-            ui.label(format!("{} sources", self.setup.paths.len()));
-            ui.checkbox(&mut self.setup.native, "Native (bubblewrap)")
-                .on_hover_text("Leave unchecked for Docker");
+            ui.label(if russian() {
+                format!("Источников — {}", self.setup.paths.len())
+            } else {
+                format!("{} sources", self.setup.paths.len())
+            });
+            crate::motion::segment(
+                ui,
+                "runtime",
+                &mut self.setup.native,
+                ["Docker", tr("Native (bubblewrap)", "Нативный (bubblewrap)")],
+                self.speed,
+            );
         });
         if crate::connect::WORKER.is_empty() {
-            choice(ui, "Linux worker", &mut self.worker, || {
-                FileDialog::new().pick_file()
-            });
+            choice(
+                ui,
+                tr("Linux worker", "Модуль Linux"),
+                &mut self.worker,
+                || FileDialog::new().pick_file(),
+            );
         }
         let mut remove = None;
         for (i, p) in self.setup.paths.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.small_button("Remove").clicked() {
+                if ui.small_button(tr("Remove", "Удалить")).clicked() {
                     remove = Some(i);
                 }
                 ui.add(egui::Label::new(p).truncate()).on_hover_text(p);
@@ -1198,19 +1552,29 @@ impl App {
             "Docker"
         };
         if let Err(e) = self.setup.profile() {
-            ui.weak(e.to_string());
+            ui.weak(if russian() {
+                format!("Проверьте параметры узла · {e}")
+            } else {
+                e.to_string()
+            });
             return;
         }
-        ui.label(format!("Install the Linux x64 worker on {}@{} using {runtime}, then test an encrypted backup. No network listener will be started.",self.job.user,self.setup.address));
+        ui.label(if russian() { format!("Установка модуля Linux x64 на {}@{} через {runtime} с проверкой зашифрованной копии. Модуль не будет открывать порт для входящих подключений.",self.job.user,self.setup.address) } else { format!("Install the Linux x64 worker on {}@{} using {runtime}, then test an encrypted backup. No network listener will be started.",self.job.user,self.setup.address) });
         ui.checkbox(
             &mut self.confirm,
-            "I verified the SSH host key and the sources above",
+            tr(
+                "I verified the SSH host key and the sources above",
+                "Ключ хоста SSH и источники выше проверены",
+            ),
         );
         if ui
-            .add_enabled(self.confirm, egui::Button::new("Install and test…"))
+            .add_enabled(
+                self.confirm,
+                egui::Button::new(tr("Install and test…", "Установить и проверить…")),
+            )
             .clicked()
             && let Some(path) = FileDialog::new()
-                .set_title("Save new node profile")
+                .set_title(tr("Save new node profile", "Сохранить новый профиль узла"))
                 .set_file_name(format!("{}.json", self.setup.alias))
                 .save_file()
         {
@@ -1221,7 +1585,10 @@ impl App {
             self.confirm = false;
             self.start(
                 ui.ctx(),
-                "Installing worker and testing backup…",
+                tr(
+                    "Installing worker and testing backup…",
+                    "Установка модуля и проверка копии…",
+                ),
                 move || {
                     job.install(&setup, &worker)?;
                     let trial = job.trial();
@@ -1234,74 +1601,93 @@ impl App {
         let old = self.job.clone();
         let old_setup = self.setup.clone();
         let was_fresh = self.fresh;
-        ui.horizontal(|ui| {
-            let mut tabs = Vec::new();
-            for (fresh, title) in [(false, "Existing profile"), (true, "New Linux server")] {
-                let b = ui.add(egui::Button::new(title).frame(false));
-                if b.clicked() {
-                    self.fresh = fresh;
-                }
-                tabs.push(b.rect);
-            }
-            let t = if self.speed > 0. {
-                ui.ctx().animate_value_with_time(
-                    "server-mode".into(),
-                    u8::from(self.fresh) as f32,
-                    0.18 / self.speed,
-                )
-            } else {
-                u8::from(self.fresh) as f32
-            };
-            let t = t * t * (3. - 2. * t);
-            let rect = egui::Rect::from_min_max(
-                tabs[0].min.lerp(tabs[1].min, t),
-                tabs[0].max.lerp(tabs[1].max, t),
-            );
-            ui.painter().rect_stroke(
-                rect.expand2(egui::vec2(4., 0.)),
-                6.,
-                (1., ui.visuals().text_color()),
-                egui::StrokeKind::Inside,
-            );
-        });
-        ui.label("Use Windows OpenSSH with a verified host key and an active VPN.");
+        crate::motion::segment(
+            ui,
+            "server-mode",
+            &mut self.fresh,
+            [
+                tr("Existing profile", "Профиль"),
+                tr("New Linux server", "Новый сервер Linux"),
+            ],
+            self.speed,
+        );
+        ui.label(tr(
+            "Windows OpenSSH requires a verified host key.",
+            "Для Windows OpenSSH нужен проверенный ключ хоста.",
+        ));
         if self.fresh {
             egui::Grid::new("setup").min_col_width(168.).show(ui, |ui| {
-                ui.label("Node name");
+                ui.label(tr("Node name", "Имя узла"));
                 ui.text_edit_singleline(&mut self.setup.alias);
                 ui.end_row();
-                ui.label("IPv4 or IPv4:port");
+                ui.label(tr("IPv4 or IPv4:port", "IPv4 или IPv4:порт"));
                 ui.text_edit_singleline(&mut self.setup.address);
                 ui.end_row();
             });
         } else {
-            choice(ui, "Node profile", &mut self.job.profile, || {
-                FileDialog::new()
-                    .add_filter("Node JSON", &["json"])
-                    .pick_file()
-            });
+            choice(
+                ui,
+                tr("Node profile", "Профиль узла"),
+                &mut self.job.profile,
+                || {
+                    FileDialog::new()
+                        .add_filter(tr("Node JSON", "Профиль узла JSON"), &["json"])
+                        .pick_file()
+                },
+            );
         }
-        choice(ui, "Backup folder", &mut self.job.folder, || {
-            FileDialog::new().pick_folder()
-        });
+        choice(
+            ui,
+            tr("Backup folder", "Папка копий"),
+            &mut self.job.folder,
+            || FileDialog::new().pick_folder(),
+        );
         egui::Grid::new("fields")
             .min_col_width(168.)
             .show(ui, |ui| {
-                ui.label("SSH username");
+                ui.label(tr("SSH username", "Пользователь SSH"));
                 ui.text_edit_singleline(&mut self.job.user);
                 ui.end_row();
-                ui.label("VPN adapter");
-                ui.text_edit_singleline(&mut self.job.adapter);
+                ui.label(tr("Connection", "Подключение"));
+                crate::motion::segment(
+                    ui,
+                    "route",
+                    &mut self.job.direct,
+                    ["VPN + SSH", tr("Direct SSH", "Прямой SSH")],
+                    self.speed,
+                );
+                ui.end_row();
+                ui.add_enabled_ui(!self.job.direct, |ui| {
+                    ui.label(tr("VPN adapter", "Адаптер VPN"))
+                });
+                ui.add_enabled(
+                    !self.job.direct,
+                    egui::TextEdit::singleline(&mut self.job.adapter),
+                );
                 ui.end_row();
             });
-        ui.weak(
-            "Use the exact Windows adapter name. The backup stops if the route does not match.",
+        if old.profile != self.job.profile || was_fresh != self.fresh {
+            self.job.direct = false;
+        }
+        if self.job.direct {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                tr(
+                    "SSH uses the system route, even when VPN is disconnected.",
+                    "SSH использует системный маршрут даже при отключённом VPN.",
+                ),
+            );
+        } else {
+            ui.weak(
+            tr("Use the exact Windows adapter name. The backup stops if the route does not match.", "Введите точное имя адаптера в Windows. При несовпадении маршрута копирование остановится."),
         );
+        }
         ui.add_space(14.);
         if old != self.job || old_setup != self.setup || was_fresh != self.fresh {
             self.confirm = false;
             if old_setup.address != self.setup.address
                 || old.user != self.job.user
+                || old.direct != self.job.direct
                 || old.adapter != self.job.adapter
             {
                 self.setup.paths.clear();
@@ -1327,48 +1713,42 @@ impl App {
         if self.fresh {
             let before = self.setup.clone();
             self.connect(ui);
+            if self.task.is_none() {
+                self.batch.show(ui, &self.job, &self.setup, &self.worker);
+            }
             if before != self.setup {
                 self.confirm = false;
             }
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Node note");
+            ui.label(tr("Node note", "Заметка об узле"));
             ui.add(egui::TextEdit::singleline(&mut self.note).char_limit(100));
             let mut cleanup = self.keep > 0;
             if ui
-                .checkbox(&mut cleanup, "Auto-delete old backups")
+                .checkbox(
+                    &mut cleanup,
+                    tr("Auto-delete old backups", "Удалять старые копии"),
+                )
                 .changed()
             {
                 self.keep = if cleanup { 10 } else { 0 };
             }
             if cleanup {
-                ui.label("Keep");
+                ui.label(tr("Keep", "Хранить"));
                 ui.add(egui::DragValue::new(&mut self.keep).range(2..=365));
             }
         });
         if self.keep > 0 {
-            ui.weak("Deletes older tracked copies after a successful plan run. Untracked files are kept.");
+            ui.weak(tr("Deletes older tracked copies after a successful plan run. Untracked files are kept.", "После успешного запуска старые копии из истории удаляются. Файлы вне истории сохраняются."));
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Schedule");
+            ui.label(tr("Schedule", "Расписание"));
             egui::ComboBox::from_id_salt("frequency")
-                .selected_text(if self.interval == 0 {
-                    "Manual".into()
-                } else {
-                    format!("Every {} h", self.interval)
-                })
+                .selected_text(interval_label(self.interval))
                 .show_ui(ui, |ui| {
                     for h in [0, 1, 3, 6, 12, 24, 48, 168] {
-                        ui.selectable_value(
-                            &mut self.interval,
-                            h,
-                            if h == 0 {
-                                "Manual".into()
-                            } else {
-                                format!("Every {h} h")
-                            },
-                        );
+                        ui.selectable_value(&mut self.interval, h, interval_label(h));
                     }
                 });
             let existing = self
@@ -1378,7 +1758,11 @@ impl App {
             if ui
                 .add_enabled(
                     self.schedule.is_some(),
-                    egui::Button::new(if existing { "Update plan" } else { "Save plan" }),
+                    egui::Button::new(if existing {
+                        tr("Update plan", "Обновить план")
+                    } else {
+                        tr("Save plan", "Сохранить план")
+                    }),
                 )
                 .clicked()
             {
@@ -1408,31 +1792,49 @@ impl App {
                 })();
                 match save {
                     Ok(()) => {
-                        self.notice = "Plan saved".into();
+                        self.notice = tr("Plan saved", "План сохранён").into();
                         self.paused = false;
                         self.switch(4);
                     }
-                    Err(e) => self.notice = e.to_string(),
+                    Err(e) => {
+                        self.notice = if russian() {
+                            format!("Не удалось сохранить план · {e}")
+                        } else {
+                            e.to_string()
+                        }
+                    }
                 }
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Browse server").clicked() {
+            if ui.button(tr("Browse server", "Файлы сервера")).clicked() {
                 self.switch(3);
                 self.open_path(ui.ctx(), "/".into());
             }
-            if ui.button("Test backup").clicked() {
+            if ui.button(tr("Test backup", "Пробная копия")).clicked() {
                 let job = self.job.clone();
-                self.start(ui.ctx(), "Testing backup…", move || {
-                    job.trial()?;
-                    Ok(Done::Trial)
-                });
+                self.start(
+                    ui.ctx(),
+                    tr("Testing backup…", "Проверка пробной копии…"),
+                    move || {
+                        job.trial()?;
+                        Ok(Done::Trial)
+                    },
+                );
             }
-            if ui.button("Create encrypted backup").clicked() {
+            if ui
+                .button(tr("Create encrypted backup", "Создать зашифрованную копию"))
+                .clicked()
+            {
                 let job = self.job.clone();
-                self.start(ui.ctx(), "Receiving and verifying backup…", move || {
-                    Ok(Done::Created(job.run()?))
-                });
+                self.start(
+                    ui.ctx(),
+                    tr(
+                        "Receiving and verifying backup…",
+                        "Получение и проверка копии…",
+                    ),
+                    move || Ok(Done::Created(job.run()?)),
+                );
             }
         });
     }
@@ -1448,17 +1850,30 @@ impl eframe::App for App {
         }
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let time = if self.speed > 0. {
+            0.2 / self.speed
+        } else {
+            0.
+        };
+        if ctx.style().animation_time != time {
+            ctx.style_mut(|s| s.animation_time = time);
+        }
         self.theme(ctx);
         self.poll();
-        if (self.task.is_some() || self.restore.busy() || self.sources.busy())
+        if (self.task.is_some() || self.batch.busy() || self.restore.busy() || self.sources.busy())
             && ctx.input(|i| i.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.notice = "Wait for the current operation before exiting.".into();
+            self.notice = tr(
+                "Wait for the current operation before exiting.",
+                "Перед выходом дождитесь завершения операции.",
+            )
+            .into();
         }
         if self.task.is_none()
             && !self.restore.busy()
             && !self.sources.busy()
+            && !self.batch.busy()
             && !self.paused
             && let Some(s) = &self.schedule
         {
@@ -1484,13 +1899,22 @@ impl eframe::App for App {
                 if self.task.is_some() && self.speed > 0. {
                     ui.spinner();
                 }
-                ui.label(if self.notice.is_empty() {
-                    "Veyra   /   Windows beta   ·   VPN required for server access"
+                ui.label(if self.notice.is_empty() && self.job.direct {
+                    tr(
+                        "Direct SSH · VPN not enforced",
+                        "Прямой SSH · VPN не проверяется",
+                    )
+                } else if self.notice.is_empty() {
+                    tr(
+                        "Veyra   /   Windows beta   ·   VPN mode",
+                        "Veyra   /   Windows бета   ·   Режим VPN",
+                    )
                 } else {
                     &self.notice
                 });
             });
         });
+        self.navigation(ctx);
         egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(24)).show(ctx,|ui|{
             ui.spacing_mut().item_spacing=egui::vec2(12.,10.);
             ui.spacing_mut().button_padding=egui::vec2(12.,7.);ui.spacing_mut().interact_size.y=30.;ui.spacing_mut().text_edit_width=270.;
@@ -1505,31 +1929,34 @@ impl eframe::App for App {
                 ]{ui.painter().add(egui::Shape::convex_polygon(points,color,egui::Stroke::NONE));}
                 ui.label(RichText::new("Veyra").size(21.).strong());ui.weak("by maltronic.dev");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    if ui.button(if self.dark==Some(true){"Light"}else{"Dark"}).clicked(){self.dark=Some(self.dark!=Some(true));}
-                    ui.spacing_mut().slider_width=72.;ui.add(egui::Slider::new(&mut self.speed,0.0..=2.).step_by(0.25).text("Motion").suffix("×"));
+                    if ui.button(if self.dark==Some(true){tr("Light", "Светлая")}else{tr("Dark", "Тёмная")}).clicked(){self.dark=Some(self.dark!=Some(true));}
+                    if ui.button(if russian(){"EN"}else{"RU"}).on_hover_text(tr("Русский","English")).clicked(){
+                        if let Err(e)=crate::locale::toggle(){self.notice=e.to_string();}else{self.start=Instant::now();ctx.request_repaint();}
+                    }
+                    ui.spacing_mut().slider_width=72.;ui.add(egui::Slider::new(&mut self.speed,0.0..=2.).step_by(0.25).text(tr("Motion", "Анимация")).suffix("×"));
                 });
             });
-            self.navigation(ui);
             ui.add_enabled_ui(self.task.is_none(),|ui|{
                 self.reveal_row(ui,0);
+                if self.batch.busy(){egui::ScrollArea::vertical().show(ui,|ui|self.batch.show(ui,&self.job,&self.setup,&self.worker));return}
                 if self.preview.is_some(){self.preview_panel(ui);return}
                 if self.tab==7{self.overview(ui);return}
                 if self.tab==5{self.sources.show(ui,&self.job);return}
                 if self.tab==6{egui::ScrollArea::vertical().id_salt("restore-page").show(ui,|ui|{
                     ui.add_enabled_ui(!self.restore.busy(),|ui|{
-                        choice(ui,"Choose snapshot",&mut self.archive,||FileDialog::new().add_filter("Encrypted snapshot",&["age"]).pick_file()).then(||self.files.clear());
-                        if ui.button("Server and key settings").clicked(){self.switch(1);}
+                        choice(ui,tr("Choose snapshot", "Выбрать снимок"),&mut self.archive,||FileDialog::new().add_filter(tr("Encrypted snapshot", "Зашифрованный снимок"),&["age"]).pick_file()).then(||self.files.clear());
+                        if ui.button(tr("Server and key settings", "Сервер и ключ")).clicked(){self.switch(1);}
                     });
                     self.restore.show(ui,&self.job,&self.archive);});return
                 }
                 if self.tab==3{self.remote(ui);return}
                 if self.tab==4{self.plans(ui);return}
-                if choice(ui,"Choose age identity",&mut self.job.key,||FileDialog::new().pick_file()){self.confirm=false;self.files.clear();self.checks.clear();self.notice.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));}
+                if choice(ui,tr("Choose age identity", "Ключ age"),&mut self.job.key,||FileDialog::new().pick_file()){self.confirm=false;self.files.clear();self.checks.clear();self.notice.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));}
                 if self.tab==0 {self.snapshots(ui)}else if self.tab==1 {egui::ScrollArea::vertical().show(ui,|ui|self.server(ui));}else{
-                    if ui.button("Create new identity…").clicked() && let Some(path)=FileDialog::new().set_file_name("veyra-identity.txt").save_file(){
+                    if ui.button(tr("Create new identity…", "Создать ключ…")).clicked() && let Some(path)=FileDialog::new().set_file_name("veyra-identity.txt").save_file(){
                         match store::generate(&path){
-                            Ok(())=>{self.job.key=path;self.files.clear();self.checks.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));self.notice="Keep this secret identity offline. Losing it prevents recovery.".into();}
-                            Err(e)=>self.notice=e.to_string()
+                            Ok(())=>{self.job.key=path;self.files.clear();self.checks.clear();self.fingerprint=store::identity(&self.job.key).ok().map(|k|store::fingerprint(&k));self.notice=tr("Keep this secret identity offline. Losing it prevents recovery.", "Храните секретный ключ отдельно, без доступа к сети. Без него восстановление невозможно.").into();}
+                            Err(e)=>self.notice=if russian(){format!("Не удалось создать ключ · {e}")}else{e.to_string()}
                         }
                     }
                     egui::ScrollArea::vertical().show(ui,|ui|self.keys(ui));
@@ -1547,8 +1974,8 @@ pub fn open() -> Result<()> {
                 height: logo.height(),
                 rgba: logo.into_raw(),
             })
-            .with_inner_size([1000., 720.])
-            .with_min_inner_size([650., 440.]),
+            .with_inner_size([1180., 760.])
+            .with_min_inner_size([810., 440.]),
         ..Default::default()
     };
     eframe::run_native(

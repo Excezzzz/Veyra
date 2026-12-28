@@ -1,6 +1,8 @@
 use super::home;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, sync::LazyLock};
+#[cfg(unix)]
+use std::fs;
+use std::{collections::BTreeMap, io, sync::LazyLock};
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Node {
@@ -82,6 +84,7 @@ pub fn pending(host: &str) -> std::path::PathBuf {
         .join(".config/statusnik-backup/nodes")
         .join(format!("{host}.pending"))
 }
+#[cfg(unix)]
 pub fn ip_command() -> &'static str {
     if std::path::Path::new("/usr/bin/ip").exists() {
         "/usr/bin/ip"
@@ -89,6 +92,7 @@ pub fn ip_command() -> &'static str {
         "/usr/sbin/ip"
     }
 }
+#[cfg(unix)]
 pub fn interface() -> io::Result<String> {
     let path = home().join(".config/statusnik-backup/vpn-interface");
     if !path.try_exists()? {
@@ -100,6 +104,11 @@ pub fn interface() -> io::Result<String> {
     }
     Ok(name)
 }
+#[cfg(windows)]
+fn load() -> io::Result<Vec<(String, Node)>> {
+    crate::native::nodes()
+}
+#[cfg(unix)]
 fn load() -> io::Result<Vec<(String, Node)>> {
     use std::os::unix::fs::MetadataExt;
     let dir = home().join(".config/statusnik-backup/nodes");
@@ -141,6 +150,7 @@ fn load() -> io::Result<Vec<(String, Node)>> {
     Ok(nodes)
 }
 static NODES: LazyLock<io::Result<Vec<(String, Node)>>> = LazyLock::new(load);
+#[cfg(unix)]
 pub fn check() -> io::Result<()> {
     NODES
         .as_ref()

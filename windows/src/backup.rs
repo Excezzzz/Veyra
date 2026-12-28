@@ -24,10 +24,13 @@ pub(crate) struct Node {
 }
 use crate::{browse, plans::Job};
 use std::io::{Read, Write};
-pub(crate) fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
+fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
     ensure!(
         !adapter.trim().is_empty(),
-        "Enter the Windows VPN adapter name"
+        crate::locale::tr(
+            "Enter the Windows VPN adapter name",
+            "Введите имя адаптера VPN в Windows"
+        )
     );
     use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKADDR_INET};
     let mut dst = SOCKADDR_IN {
@@ -51,10 +54,16 @@ pub(crate) fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
                 &mut source
             ) == 0
                 && source.si_family == AF_INET,
-            "No VPN route"
+            crate::locale::tr("No VPN route", "Нет маршрута VPN")
         );
         row.InterfaceLuid = route.InterfaceLuid;
-        ensure!(GetIfEntry2(&mut row) == 0, "Cannot inspect VPN adapter");
+        ensure!(
+            GetIfEntry2(&mut row) == 0,
+            crate::locale::tr(
+                "Cannot inspect VPN adapter",
+                "Не удалось проверить адаптер VPN"
+            )
+        );
         Ipv4Addr::from(source.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes())
     };
     let alias = String::from_utf16_lossy(
@@ -67,49 +76,74 @@ pub(crate) fn route(address: Ipv4Addr, adapter: &str) -> Result<Ipv4Addr> {
     ensure!(
         alias.eq_ignore_ascii_case(adapter.trim())
             && row.InterfaceAndOperStatusFlags._bitfield & 1 == 0,
-        "Route does not use the requested virtual adapter"
+        crate::locale::tr(
+            "Route does not use the requested virtual adapter",
+            "Маршрут не проходит через указанный виртуальный адаптер"
+        )
     );
     ensure!(
         !ip.is_unspecified() && !ip.is_loopback(),
-        "Invalid VPN address"
+        crate::locale::tr("Invalid VPN address", "Некорректный адрес VPN")
     );
     Ok(ip)
 }
 impl Job {
     pub(crate) fn endpoint(&self, expected: Option<&str>) -> Result<(&str, Node, Ipv4Addr, u16)> {
-        let alias = self
-            .profile
-            .file_stem()
-            .and_then(|v| v.to_str())
-            .context("Choose the node JSON")?;
-        ensure!(crate::connect::name(alias), "Check node name");
+        let alias =
+            self.profile
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .context(crate::locale::tr(
+                    "Choose the node JSON",
+                    "Выберите JSON-профиль узла",
+                ))?;
+        ensure!(
+            crate::connect::name(alias),
+            crate::locale::tr("Check node name", "Проверьте имя узла")
+        );
         ensure!(
             self.profile.metadata()?.len() < 1024 * 1024,
-            "Profile too large"
+            crate::locale::tr("Profile too large", "Слишком большой профиль")
         );
         let bytes = std::fs::read(&self.profile)?;
         if let Some(hash) = expected {
             ensure!(
                 format!("{:x}", Sha256::digest(&bytes)) == hash,
-                "Profile changed. Review and save the plan again."
+                crate::locale::tr(
+                    "Profile changed. Review and save the plan again.",
+                    "Профиль изменился. Проверьте и сохраните план заново."
+                )
             );
         }
         let node: Node = serde_json::from_slice(&bytes)?;
-        let addr = node.address.context("Missing IPv4 address")?;
+        let addr = node.address.context(crate::locale::tr(
+            "Missing IPv4 address",
+            "Не указан IPv4-адрес",
+        ))?;
         let port = node.port.unwrap_or(22);
         ensure!(
             port > 0 && !addr.is_loopback() && !addr.is_unspecified() && !addr.is_multicast(),
-            "Invalid endpoint"
+            crate::locale::tr("Invalid endpoint", "Некорректный адрес или порт")
         );
         Ok((alias, node, addr, port))
+    }
+    pub(crate) fn source(&self, addr: Ipv4Addr) -> Result<Option<Ipv4Addr>> {
+        if self.direct {
+            Ok(None)
+        } else {
+            route(addr, &self.adapter).map(Some)
+        }
     }
     pub(crate) fn ssh(
         &self,
         addr: Ipv4Addr,
         port: u16,
         remote: &str,
-    ) -> Result<(Command, Ipv4Addr)> {
-        ensure!(crate::connect::name(&self.user), "Check SSH username");
+    ) -> Result<(Command, Option<Ipv4Addr>)> {
+        ensure!(
+            crate::connect::name(&self.user),
+            crate::locale::tr("Check SSH username", "Проверьте имя пользователя SSH")
+        );
         let mut system = [0u16; 512];
         let n = unsafe {
             windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
@@ -119,40 +153,58 @@ impl Job {
         } as usize;
         ensure!(n > 0 && n < system.len());
         let ssh = Path::new(&String::from_utf16(&system[..n])?).join("OpenSSH/ssh.exe");
-        let source = route(addr, &self.adapter)?;
+        let source = self.source(addr)?;
         let mut cmd = Command::new(ssh);
-        cmd.creation_flags(0x08000000)
-            .args([
-                "-F",
-                "none",
-                "-T",
-                "-oBatchMode=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oClearAllForwardings=yes",
-                "-oForwardAgent=no",
-                "-oConnectTimeout=15",
-                "-oServerAliveInterval=20",
-                "-b",
-                &source.to_string(),
-                "-p",
-                &port.to_string(),
-                "-l",
-                &self.user,
-                &addr.to_string(),
-                remote,
-            ])
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped());
+        cmd.creation_flags(0x08000000).args([
+            "-F",
+            "none",
+            "-T",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oClearAllForwardings=yes",
+            "-oForwardAgent=no",
+            "-oConnectTimeout=15",
+            "-oServerAliveInterval=20",
+        ]);
+        if let Some(ip) = source {
+            cmd.arg("-b").arg(ip.to_string());
+        }
+        cmd.args([
+            "-p",
+            &port.to_string(),
+            "-l",
+            &self.user,
+            &addr.to_string(),
+            remote,
+        ])
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
         Ok((cmd, source))
     }
     pub fn install(&self, setup: &crate::connect::Setup, worker: &Path) -> Result<()> {
+        self.install_filtered(setup, worker, &[])
+    }
+    pub fn install_filtered(
+        &self,
+        setup: &crate::connect::Setup,
+        worker: &Path,
+        masks: &[String],
+    ) -> Result<()> {
         self.validate_install(setup)?;
-        let bytes = setup.profile()?;
+        let mut bytes = setup.profile_for(self.direct)?;
+        if !masks.is_empty() {
+            let mut profile: serde_json::Value = serde_json::from_slice(&bytes)?;
+            profile["excludes"] = serde_json::json!(masks);
+            bytes = serde_json::to_vec(&profile)?;
+        }
         let external;
         let worker = if crate::connect::WORKER.is_empty() {
             ensure!(
                 worker.metadata()?.len() < 32 << 20,
-                "Unexpected worker size"
+                crate::locale::tr(
+                    "Unexpected worker size",
+                    "Неверный размер серверного модуля"
+                )
             );
             external = std::fs::read(worker)?;
             &external[..]
@@ -163,18 +215,29 @@ impl Job {
         let (addr, port) = setup.endpoint()?;
         let (mut cmd, source) = self.ssh(addr, port, &remote)?;
         // Keep the exact profile for recovery if the SSH reply is lost.
-        let mut tmp = tempfile::NamedTempFile::new_in(
-            self.profile.parent().context("Choose a profile folder")?,
-        )?;
+        let mut tmp = tempfile::NamedTempFile::new_in(self.profile.parent().context(
+            crate::locale::tr("Choose a profile folder", "Выберите папку для профилей"),
+        )?)?;
         tmp.write_all(&bytes)?;
         tmp.as_file().sync_all()?;
+        let marker = self.profile.with_extension("pending");
+        ensure!(!self.profile.try_exists()?, "Profile already exists");
+        let pending = std::fs::File::create_new(&marker)?;
+        pending.sync_all()?;
+        drop(pending);
         tmp.persist_noclobber(&self.profile)
-            .context("Choose an unused profile name")?;
+            .context(crate::locale::tr(
+                "Choose an unused profile name",
+                "Выберите свободное имя профиля",
+            ))?;
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
-            .context("Profile saved. Install Windows OpenSSH Client")?;
+            .context(crate::locale::tr(
+                "Profile saved. Install Windows OpenSSH Client",
+                "Профиль сохранён. Установите клиент OpenSSH для Windows.",
+            ))?;
         let mut input = child.stdin.take().unwrap();
         let write = input
             .write_all(worker)
@@ -183,20 +246,32 @@ impl Job {
         let status = child.wait()?;
         ensure!(
             write.is_ok() && status.success(),
-            "Could not confirm install. Local profile retained. Check SSH, runtime and paths before retrying."
+            crate::locale::tr(
+                "Could not confirm install. Local profile retained. Check SSH, runtime and paths before retrying.",
+                "Установка не подтверждена. Профиль сохранён. Проверьте SSH, окружение и пути перед повтором."
+            )
         );
         ensure!(
-            route(addr, &self.adapter)? == source,
-            "VPN route changed. Check installation."
+            self.source(addr)? == source,
+            crate::locale::tr(
+                "VPN route changed. Check installation.",
+                "Маршрут VPN изменился. Проверьте установку."
+            )
         );
         Ok(())
     }
     fn validate_install(&self, setup: &crate::connect::Setup) -> Result<()> {
         store::identity(&self.key)?;
-        ensure!(self.folder.is_dir(), "Choose a backup directory");
+        ensure!(
+            self.folder.is_dir(),
+            crate::locale::tr("Choose a backup directory", "Выберите папку для копий")
+        );
         ensure!(
             self.profile.file_stem().and_then(|v| v.to_str()) == Some(&setup.alias),
-            "Profile filename must match the node name"
+            crate::locale::tr(
+                "Profile filename must match the node name",
+                "Имя файла профиля должно совпадать с именем узла"
+            )
         );
         Ok(())
     }
@@ -204,8 +279,12 @@ impl Job {
         let temp = tempfile::tempdir_in(&self.folder)?;
         let mut trial = self.clone();
         trial.folder = temp.path().to_owned();
-        trial.run()?;
+        trial.collect_inner(None, true)?;
         temp.close()?;
+        let marker = self.profile.with_extension("pending");
+        if marker.try_exists()? {
+            std::fs::remove_file(marker)?;
+        }
         Ok(())
     }
     pub fn browse(
@@ -213,7 +292,11 @@ impl Job {
         path: String,
         fresh: Option<crate::connect::Setup>,
     ) -> Result<browse::View> {
-        browse::validate(&path)?;
+        let bytes = self.read_remote(&path, fresh)?;
+        browse::parse(path, &bytes)
+    }
+    pub fn read_remote(&self, path: &str, fresh: Option<crate::connect::Setup>) -> Result<Vec<u8>> {
+        browse::validate(path)?;
         let (addr, port) = if let Some(setup) = fresh {
             setup.endpoint()?
         } else {
@@ -224,11 +307,14 @@ impl Job {
         let mut child = cmd
             .stdin(Stdio::piped())
             .spawn()
-            .context("Install Windows OpenSSH Client")?;
+            .context(crate::locale::tr(
+                "Install Windows OpenSSH Client",
+                "Установите клиент OpenSSH для Windows",
+            ))?;
 
         let mut stdout = child.stdout.take().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        let path_copy = path.clone();
+        let path_copy = path.to_owned();
         let data = std::thread::spawn(move || -> Result<Vec<u8>> {
             writeln!(stdin, "{path_copy}")?;
             drop(stdin);
@@ -236,7 +322,10 @@ impl Job {
             (&mut stdout)
                 .take(store::LIMIT + 10)
                 .read_to_end(&mut bytes)?;
-            ensure!(bytes.len() as u64 <= store::LIMIT + 9, "Response too large");
+            ensure!(
+                bytes.len() as u64 <= store::LIMIT + 9,
+                crate::locale::tr("Response too large", "Слишком большой ответ")
+            );
             Ok(bytes)
         });
         let start = std::time::Instant::now();
@@ -244,30 +333,48 @@ impl Job {
             if start.elapsed().as_secs() > 40 {
                 let _ = child.kill();
                 let _ = child.wait();
-                anyhow::bail!("Server read timed out");
+                anyhow::bail!(crate::locale::tr(
+                    "Server read timed out",
+                    "Истекло время ожидания ответа сервера"
+                ));
             }
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
         let status = child.wait()?;
-        let bytes = data
-            .join()
-            .map_err(|_| anyhow::anyhow!("SSH interrupted"))??;
+        let bytes = data.join().map_err(|_| {
+            anyhow::anyhow!(crate::locale::tr(
+                "SSH interrupted",
+                "SSH-соединение прервано"
+            ))
+        })??;
         ensure!(
             status.code() != Some(42),
-            "Limit of 8 MiB or 20,000 entries exceeded"
+            crate::locale::tr(
+                "Limit of 8 MiB or 20,000 entries exceeded",
+                "Превышено ограничение в 8 МиБ или 20 000 записей"
+            )
         );
         ensure!(
             status.success(),
-            "Check SSH host key, agent, Python 3 and read access"
+            crate::locale::tr(
+                "Check SSH host key, agent, Python 3 and read access",
+                "Проверьте ключ хоста, SSH-агент, Python 3 и права чтения"
+            )
         );
-        ensure!(route(addr, &self.adapter)? == source, "VPN route changed");
-        browse::parse(path, &bytes)
+        ensure!(
+            self.source(addr)? == source,
+            crate::locale::tr("VPN route changed", "Маршрут VPN изменился")
+        );
+        Ok(bytes)
     }
     pub fn validate(&self) -> Result<()> {
         self.endpoint(None)?;
         ensure!(
-            !self.adapter.trim().is_empty() && self.folder.is_dir(),
-            "Choose a VPN adapter and backup folder"
+            (self.direct || !self.adapter.trim().is_empty()) && self.folder.is_dir(),
+            crate::locale::tr(
+                "Choose a VPN adapter and backup folder",
+                "Выберите адаптер VPN и папку для копий"
+            )
         );
         Ok(())
     }
@@ -275,20 +382,39 @@ impl Job {
         self.collect(None)
     }
     pub fn collect(&self, pin: Option<(&str, &str)>) -> Result<PathBuf> {
+        self.collect_inner(pin, false)
+    }
+    fn collect_inner(&self, pin: Option<(&str, &str)>, trial: bool) -> Result<PathBuf> {
+        ensure!(
+            trial || !self.profile.with_extension("pending").try_exists()?,
+            crate::locale::tr(
+                "Test this server first",
+                "Сначала проверьте резервное копирование"
+            )
+        );
         ensure!(
             !self
                 .profile
                 .with_extension("sources-pending")
                 .try_exists()?,
-            "Finish the pending source update first"
+            crate::locale::tr(
+                "Finish the pending source update first",
+                "Сначала завершите обновление источников"
+            )
         );
         let id = store::identity(&self.key)?;
-        ensure!(self.folder.is_dir(), "Choose a backup directory");
+        ensure!(
+            self.folder.is_dir(),
+            crate::locale::tr("Choose a backup directory", "Выберите папку для копий")
+        );
         let (alias, node, addr, port) = self.endpoint(pin.map(|p| p.0))?;
         if let Some((_, recipient)) = pin {
             ensure!(
                 id.to_public().to_string() == recipient,
-                "Identity changed. Review the plan."
+                crate::locale::tr(
+                    "Identity changed. Review the plan.",
+                    "Ключ изменился. Проверьте план."
+                )
             );
         }
         let selection = if node.onboarded {
@@ -307,10 +433,10 @@ impl Job {
         );
         let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
         let (mut cmd, source) = self.ssh(addr, port, &remote)?;
-        let mut child = cmd
-            .stdin(Stdio::null())
-            .spawn()
-            .context("Install Windows OpenSSH Client")?;
+        let mut child = cmd.stdin(Stdio::null()).spawn().context(crate::locale::tr(
+            "Install Windows OpenSSH Client",
+            "Установите клиент OpenSSH для Windows",
+        ))?;
         let result = store::encrypt(child.stdout.take().unwrap(), &id, tmp.as_file_mut());
         if result.is_err() {
             let _ = child.kill();
@@ -319,9 +445,15 @@ impl Job {
         result?;
         ensure!(
             status.success(),
-            "Backup failed. Check host key, SSH agent, node profile and worker version."
+            crate::locale::tr(
+                "Backup failed. Check host key, SSH agent, node profile and worker version.",
+                "Не удалось создать копию. Проверьте ключ хоста, SSH-агент, профиль и версию модуля."
+            )
         );
-        ensure!(route(addr, &self.adapter)? == source, "VPN route changed");
+        ensure!(
+            self.source(addr)? == source,
+            crate::locale::tr("VPN route changed", "Маршрут VPN изменился")
+        );
         let index = store::scan(tmp.path(), &id, None)?;
         for name in selection {
             let path = if let Some(rel) = name.strip_prefix('/') {
@@ -334,7 +466,7 @@ impl Job {
                     || index
                         .keys()
                         .any(|k| k.strip_prefix(&path).is_some_and(|s| s.starts_with('/'))),
-                "Missing selected source"
+                crate::locale::tr("Missing selected source", "Нет выбранного источника")
             );
         }
         let stamp = std::time::SystemTime::now()

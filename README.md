@@ -2,7 +2,7 @@
 
 Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted snapshots, and restore a single file or a configured service.
 
-![Veyra showing backup activity, storage use and three demo servers](docs/overview.png)
+![Veyra showing backup activity, storage use and six demo servers](docs/overview.png)
 
 ## First backup
 
@@ -17,7 +17,7 @@ Open a snapshot. Press **Ctrl+L** to enter a path or **Ctrl+F** to search. **Exp
 
 ![Browsing Rust source in a Veyra snapshot](docs/files.png)
 
-Both screenshots show the running app with synthetic data.
+Screenshots from Veyra on Linux with synthetic backups. Windows uses the same GPUI screens.
 
 Keep recovery keys offline. Never include credentials, logs or backups in public issues. Report vulnerabilities privately.
 

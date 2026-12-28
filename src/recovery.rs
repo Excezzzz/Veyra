@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 
 #[derive(Default)]
@@ -17,9 +18,11 @@ fn extract(session: &Session, selection: &BTreeSet<usize>, parent: &Path) -> Res
     if selection.is_empty() {
         return Err("Нет выбранных файлов".into());
     }
-    let dir = tempfile::Builder::new()
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let dir = builder
         .prefix("Veyra-")
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in(parent)
         .map_err(|_| "Не удалось создать папку")?;
     for &i in selection {
@@ -31,9 +34,10 @@ fn extract(session: &Session, selection: &BTreeSet<usize>, parent: &Path) -> Res
             return Err("Недопустимый путь".into());
         }
         let dest = dir.path().join(path);
-        DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
+        let mut dirs = DirBuilder::new();
+        #[cfg(unix)]
+        dirs.mode(0o700);
+        dirs.recursive(true)
             .create(dest.parent().unwrap())
             .map_err(|_| "Не удалось создать каталог")?;
         session.export(entry, &dest)?;

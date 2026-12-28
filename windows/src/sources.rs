@@ -1,4 +1,5 @@
-use crate::{backup, browse, connect, plans::Job, store};
+use crate::locale::tr;
+use crate::{browse, connect, plans::Job, store};
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
@@ -20,23 +21,41 @@ struct Rules {
 
 impl Rules {
     fn validate(&self, required: bool) -> Result<()> {
-        ensure!(self.paths.len() <= 128, "Select up to 128 paths");
+        ensure!(
+            self.paths.len() <= 128,
+            tr("Select up to 128 paths", "Выберите не более 128 путей")
+        );
         if self.paths.is_empty() {
-            ensure!(!required, "Select at least one source");
+            ensure!(
+                !required,
+                tr(
+                    "Select at least one source",
+                    "Выберите хотя бы один источник"
+                )
+            );
             ensure!(
                 self.masks.is_empty(),
-                "Clear exclusions when removing all extra sources"
+                tr(
+                    "Clear exclusions when removing all extra sources",
+                    "При удалении всех дополнительных источников очистите исключения"
+                )
             );
         }
         for (i, p) in self.paths.iter().enumerate() {
             check_path(p)?;
             ensure!(
                 p != "/" && !matches!(p.trim_start_matches('/'), ".local" | ".config"),
-                "Choose a more specific directory"
+                tr(
+                    "Choose a more specific directory",
+                    "Укажите более конкретный каталог"
+                )
             );
             ensure!(
                 !self.paths[..i].iter().any(|q| below(p, q) || below(q, p)),
-                "Remove duplicate or nested sources"
+                tr(
+                    "Remove duplicate or nested sources",
+                    "Удалите повторяющиеся или вложенные источники"
+                )
             );
         }
         ensure!(
@@ -45,7 +64,10 @@ impl Rules {
                     && !m.contains('/')
                     && !m.chars().any(char::is_control)
                     && !m.chars().all(|c| c == '*')),
-            "Use up to 64 names or masks of 1–128 bytes. No slash or wildcard-only masks."
+            tr(
+                "Use up to 64 names or masks of 1–128 bytes. No slash or wildcard-only masks.",
+                "Укажите до 64 имён или масок по 1–128 байт. Нельзя использовать косую черту или маски только из звёздочек."
+            )
         );
         Ok(())
     }
@@ -59,7 +81,10 @@ fn check_path(path: &str) -> Result<()> {
     // Match the worker's Linux components even on case-insensitive Windows.
     ensure!(
         !path.is_empty() && !path.contains(','),
-        "Enter a Linux path without commas"
+        tr(
+            "Enter a Linux path without commas",
+            "Введите путь Linux без запятых"
+        )
     );
     if path.starts_with('/') {
         browse::validate(path)?;
@@ -86,7 +111,10 @@ fn check_path(path: &str) -> Result<()> {
             ]
             .iter()
             .any(|s| below(path, s)),
-            "Restricted system path"
+            tr(
+                "Restricted system path",
+                "Доступ к этому системному пути запрещён"
+            )
         );
     } else {
         browse::validate(&format!("/{path}"))?;
@@ -103,7 +131,10 @@ fn check_path(path: &str) -> Result<()> {
                 | "telegram-backup"
                 | "statusnik-vault"
         )),
-        "Directory excluded by the worker"
+        tr(
+            "Directory excluded by the worker",
+            "Серверный модуль исключает этот каталог"
+        )
     );
     Ok(())
 }
@@ -124,7 +155,10 @@ fn read_profile(path: &Path) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && meta.len() < 1 << 20,
-        "Choose a regular profile under 1 MiB"
+        tr(
+            "Choose a regular profile under 1 MiB",
+            "Выберите обычный файл профиля размером меньше 1 МиБ"
+        )
     );
     Ok(fs::read(path)?)
 }
@@ -140,7 +174,10 @@ struct Editor {
 }
 
 fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
-    let mut tmp = NamedTempFile::new_in(path.parent().context("Missing profile folder")?)?;
+    let mut tmp = NamedTempFile::new_in(
+        path.parent()
+            .context(tr("Missing profile folder", "Не найдена папка профиля"))?,
+    )?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     Ok(tmp)
@@ -166,7 +203,10 @@ impl Editor {
                 serde_json::from_slice(&read_profile(&marker)?)?;
             ensure!(
                 before == hash || after == hash,
-                "Profile changed during an update. Check the sources-pending file before continuing."
+                tr(
+                    "Profile changed during an update. Check the sources-pending file before continuing.",
+                    "Профиль изменился во время обновления. Перед продолжением проверьте файл sources-pending."
+                )
             );
             rules
         } else {
@@ -191,7 +231,7 @@ impl Editor {
             ..Default::default()
         };
         let browse::View::Directory(dir, mut rows) = self.job.browse(path, Some(target))? else {
-            anyhow::bail!("Expected a directory")
+            anyhow::bail!(tr("Expected a directory", "Ожидался каталог"))
         };
         rows.retain(|(name, _, _)| {
             check_path(&format!("{}/{name}", dir.trim_end_matches('/'))).is_ok()
@@ -211,7 +251,10 @@ impl Editor {
         let bytes = read_profile(&job.profile)?;
         ensure!(
             digest(&bytes) == self.hash,
-            "Profile changed. Reload first."
+            tr(
+                "Profile changed. Reload first.",
+                "Профиль изменился. Загрузите его заново."
+            )
         );
         let (alias, _, addr, port) = job.endpoint(Some(&self.hash))?;
         let recipient = store::identity(&job.key)?.to_public().to_string();
@@ -220,12 +263,19 @@ impl Editor {
         } else {
             encode(&bytes, rules, self.required)?
         };
-        ensure!(candidate.len() < 1 << 20, "Profile too large");
+        ensure!(
+            candidate.len() < 1 << 20,
+            tr("Profile too large", "Профиль слишком большой")
+        );
         let hash = digest(&candidate);
         let staged = stage(&job.profile, &candidate)?;
         let temp = tempfile::tempdir_in(&job.folder)?;
         // Keep private profile data out of the archive destination.
-        let config = tempfile::tempdir_in(job.profile.parent().context("Missing profile folder")?)?;
+        let config = tempfile::tempdir_in(
+            job.profile
+                .parent()
+                .context(tr("Missing profile folder", "Не найдена папка профиля"))?,
+        )?;
         let trial = Job {
             folder: temp.path().into(),
             profile: config.path().join(format!("{alias}.json")),
@@ -237,7 +287,10 @@ impl Editor {
             let (before, after, draft): (String, String, Rules) = serde_json::from_slice(&record)?;
             ensure!(
                 (before == self.hash || after == self.hash) && draft == self.draft,
-                "Pending update changed. Reload first."
+                tr(
+                    "Pending update changed. Reload first.",
+                    "Незавершённое обновление изменилось. Загрузите профиль заново."
+                )
             );
             record
         } else {
@@ -255,16 +308,25 @@ impl Editor {
         if !self.pending {
             stage(&marker, &record)?
                 .persist_noclobber(&marker)
-                .context("Another update is pending. Reload first.")?;
+                .context(tr(
+                    "Another update is pending. Reload first.",
+                    "Другое обновление не завершено. Загрузите профиль заново.",
+                ))?;
         }
         // Serialize recovery with the initial update even across GUI processes.
-        let mut guard = fs::File::open(&marker)?;
-        guard.try_lock().context("Source update already running")?;
+        let mut guard = fs::File::options().read(true).write(true).open(&marker)?;
+        guard.try_lock().context(tr(
+            "Source update already running",
+            "Обновление источников уже выполняется",
+        ))?;
         let mut current = Vec::new();
         (&mut guard).take(1 << 20).read_to_end(&mut current)?;
         ensure!(
             current == record && digest(&read_profile(&job.profile)?) == self.hash,
-            "Update changed. Reload first."
+            tr(
+                "Update changed. Reload first.",
+                "Обновление изменилось. Загрузите профиль заново."
+            )
         );
         if let Some((mut cmd, source)) = command {
             let payload = serde_json::to_vec(&(&rules.paths, &rules.masks))?;
@@ -272,35 +334,56 @@ impl Editor {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
-                .context("Cannot start OpenSSH")?;
+                .context(tr("Cannot start OpenSSH", "Не удалось запустить OpenSSH"))?;
             let sent = child.stdin.take().unwrap().write_all(&payload);
             let status = child.wait()?;
             ensure!(
                 sent.is_ok() && status.success(),
-                "Update unconfirmed. Check SSH, worker version and paths."
+                tr(
+                    "Update unconfirmed. Check SSH, worker version and paths.",
+                    "Обновление не подтверждено. Проверьте SSH, версию серверного модуля и пути."
+                )
             );
             ensure!(
-                backup::route(addr, &job.adapter)? == source,
-                "VPN route changed"
+                job.source(addr)? == source,
+                if job.direct {
+                    tr("Direct route changed", "Прямой маршрут изменился")
+                } else {
+                    tr("VPN route changed", "Маршрут VPN изменился")
+                }
             );
         }
         // collect checks the worker's selection digest and scans the encrypted archive.
         trial
             .collect(Some((&hash, &recipient)))
-            .context("Trial failed. Check the selection, key and VPN.")?;
+            .context(if job.direct {
+                tr(
+                    "Trial failed. Check the selection, key and direct SSH connection.",
+                    "Проверка не пройдена. Проверьте источники, ключ и прямое SSH-подключение.",
+                )
+            } else {
+                tr(
+                    "Trial failed. Check the selection, key and VPN.",
+                    "Проверка не пройдена. Проверьте источники, ключ и VPN.",
+                )
+            })?;
         temp.close()?;
         config.close()?;
         ensure!(
             digest(&read_profile(&job.profile)?) == self.hash,
-            "Profile changed during trial. Review both copies."
+            tr(
+                "Profile changed during trial. Review both copies.",
+                "Во время проверки профиль изменился. Проверьте обе копии."
+            )
         );
         if hash != self.hash {
-            staged
-                .persist(&job.profile)
-                .context("Trial passed but the profile could not be replaced")?;
+            staged.persist(&job.profile).context(tr(
+                "Trial passed but the profile could not be replaced",
+                "Проверка пройдена, но заменить профиль не удалось",
+            ))?;
         }
         fs::remove_file(marker)
-            .context("Verified. Reload to finish clearing the pending update")?;
+            .context(tr("Verified. Reload to finish clearing the pending update", "Проверка пройдена. Загрузите профиль заново, чтобы удалить отметку о незавершённом обновлении"))?;
         Ok(())
     }
 }
@@ -332,7 +415,10 @@ fn edit_list(ui: &mut Ui, title: &str, items: &mut Vec<String>, limit: usize) ->
     ui.horizontal(|ui| {
         ui.strong(format!("{title} ({})", items.len()));
         if ui
-            .add_enabled(items.len() < limit, egui::Button::new("+ Add"))
+            .add_enabled(
+                items.len() < limit,
+                egui::Button::new(tr("+ Add", "+ Добавить")),
+            )
             .clicked()
         {
             items.push(String::new());
@@ -346,7 +432,7 @@ fn edit_list(ui: &mut Ui, title: &str, items: &mut Vec<String>, limit: usize) ->
         .show(ui, |ui| {
             for (i, item) in items.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.button("Remove").clicked() {
+                    if ui.button(tr("Remove", "Удалить")).clicked() {
                         remove = Some(i);
                     }
                     changed |= ui
@@ -383,7 +469,10 @@ impl Panel {
                 ui.label(&self.notice);
                 return;
             }
-            Err(_) => Err(anyhow::anyhow!("Interrupted. Check the pending update.")),
+            Err(_) => Err(anyhow::anyhow!(tr(
+                "Interrupted. Check the pending update.",
+                "Операция прервана. Проверьте незавершённое обновление."
+            ))),
         };
         self.task = None;
         self.notice.clear();
@@ -400,7 +489,7 @@ impl Panel {
                 let job = editor.job.clone();
                 self.reload(&job);
                 if self.editor.is_some() {
-                    self.notice="Trial verified. Profile saved. Review and update any existing plan under Server.".into();
+                    self.notice=tr("Trial verified. Profile saved. Review and update any existing plan under Server.", "Пробная копия проверена. Профиль сохранён. Проверьте и обновите существующий план в разделе «Сервер».").into();
                 }
             }
             Err(e) => {
@@ -425,7 +514,10 @@ impl Panel {
             return;
         }
         if job.profile.as_os_str().is_empty() {
-            ui.label("Choose an existing node profile under Server first.");
+            ui.label(tr(
+                "Choose an existing node profile under Server first.",
+                "Сначала выберите существующий профиль ноды в разделе «Сервер».",
+            ));
             return;
         }
         if self.editor.as_ref().is_some_and(|e| e.job != *job) {
@@ -434,9 +526,9 @@ impl Panel {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button(if self.editor.is_some() {
-                    "Reload profile"
+                    tr("Reload profile", "Загрузить профиль заново")
                 } else {
-                    "Load profile"
+                    tr("Load profile", "Загрузить профиль")
                 })
                 .clicked()
             {
@@ -460,9 +552,26 @@ impl Panel {
         }
         self.confirm = false;
         self.notice = if action.is_some() {
-            "Verifying sources over VPN. Keep Veyra open…"
+            if job.direct {
+                tr(
+                    "Verifying sources over direct SSH. Keep Veyra open…",
+                    "Проверяем источники по SSH напрямую. Не закрывайте Veyra…",
+                )
+            } else {
+                tr(
+                    "Verifying sources over VPN. Keep Veyra open…",
+                    "Проверяем источники через VPN. Не закрывайте Veyra…",
+                )
+            }
         } else {
-            "Reading directory over VPN…"
+            if job.direct {
+                tr(
+                    "Reading directory over direct SSH…",
+                    "Читаем каталог по SSH напрямую…",
+                )
+            } else {
+                tr("Reading directory over VPN…", "Читаем каталог через VPN…")
+            }
         }
         .into();
         let editor = self.editor.clone().unwrap();
@@ -486,21 +595,21 @@ impl Panel {
         let editor = self.editor.as_mut().unwrap();
 
         if editor.pending {
-            ui.colored_label(ui.visuals().warn_fg_color,"An update is pending. The node may differ from the saved profile. Retry the trial or send the saved selection back to the node.");
+            ui.colored_label(ui.visuals().warn_fg_color,tr("An update is pending. The node may differ from the saved profile. Retry the trial or send the saved selection back to the node.", "Обновление не завершено. Настройки ноды могут отличаться от сохранённого профиля. Повторите проверку или отправьте на ноду сохранённый набор источников."));
         }
         ui.label(if editor.required {
-            "Use absolute paths or paths relative to the SSH home directory."
+            tr("Use absolute paths or paths relative to the SSH home directory.", "Укажите абсолютные пути или пути относительно домашнего каталога пользователя SSH.")
         } else {
-            "Only additional paths are editable. Built-in sources stay in the profile."
+            tr("Only additional paths are editable. Built-in sources stay in the profile.", "Можно изменять только дополнительные пути. Встроенные источники останутся в профиле.")
         });
         ui.columns(2, |cols| {
             cols[0].add_enabled_ui(!editor.pending, |ui| {
                 if edit_list(
                     ui,
                     if editor.required {
-                        "Sources"
+                        tr("Sources", "Источники")
                     } else {
-                        "Extra sources"
+                        tr("Extra sources", "Дополнительные источники")
                     },
                     &mut editor.draft.paths,
                     128,
@@ -508,27 +617,27 @@ impl Panel {
                     self.confirm = false;
                 }
                 ui.separator();
-                if edit_list(ui, "Exclusions", &mut editor.draft.masks, 64) {
+                if edit_list(ui, tr("Exclusions", "Исключения"), &mut editor.draft.masks, 64) {
                     self.confirm = false;
                 }
-                ui.weak("Case-sensitive names inside sources. Use * as a wildcard, e.g. *.tmp.");
+                ui.weak(tr("Case-sensitive names inside sources. Use * as a wildcard, e.g. *.tmp.", "Имена внутри источников чувствительны к регистру. Для подстановки используйте *, например *.tmp."));
             });
             let ui = &mut cols[1];
             if editor.pending {
-                ui.strong("Saved selection");
+                ui.strong(tr("Saved selection", "Сохранённый набор"));
                 for p in &editor.original.paths {
                     ui.monospace(p);
                 }
                 for m in &editor.original.masks {
-                    ui.label(format!("Exclude {m}"));
+                    ui.label(format!("{} {m}",tr("Exclude","Исключить")));
                 }
                 return;
             }
             ui.horizontal(|ui| {
-                if ui.button("Browse /").clicked() {
+                if ui.button(tr("Browse /", "Открыть /")).clicked() {
                     *open = Some("/".into());
                 }
-                if !self.directory.is_empty() && self.directory != "/" && ui.button("Up").clicked()
+                if !self.directory.is_empty() && self.directory != "/" && ui.button(tr("Up", "Вверх")).clicked()
                 {
                     let (parent, _) = self.directory.rsplit_once('/').unwrap();
                     *open = Some(if parent.is_empty() {
@@ -539,11 +648,11 @@ impl Panel {
                 }
             });
             if self.directory.is_empty() {
-                ui.weak("Browse over VPN to add files and directories.");
+                ui.weak(if editor.job.direct { tr("Browse over direct SSH to add files and directories.", "Откройте каталог по SSH напрямую, чтобы добавить файлы и папки.") } else { tr("Browse over VPN to add files and directories.", "Откройте каталог через VPN, чтобы добавить файлы и папки.") });
                 return;
             }
             ui.label(&self.directory);
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter names"));
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(tr("Filter names", "Фильтр по имени")));
             let query = self.filter.to_lowercase();
             let rows: Vec<_> = self
                 .rows
@@ -562,7 +671,7 @@ impl Panel {
                             if ui
                                 .add_enabled(
                                     paths.len() < 128 && !paths.contains(&path),
-                                    egui::Button::new("Add"),
+                                    egui::Button::new(tr("Add", "Добавить")),
                                 )
                                 .clicked()
                             {
@@ -588,11 +697,17 @@ impl Panel {
         ui.separator();
         if editor.pending {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Retry trial and save").clicked() {
+                if ui
+                    .button(tr("Retry trial and save", "Повторить проверку и сохранить"))
+                    .clicked()
+                {
                     *action = Some(Action::Retry);
                 }
                 if ui
-                    .button("Verify saved selection and discard draft")
+                    .button(tr(
+                        "Verify saved selection and discard draft",
+                        "Проверить сохранённый набор и удалить черновик",
+                    ))
                     .clicked()
                 {
                     *action = Some(Action::CheckSaved);
@@ -600,12 +715,18 @@ impl Panel {
             });
             ui.checkbox(
                 &mut self.confirm,
-                "Replace the node selection with the saved profile",
+                tr(
+                    "Replace the node selection with the saved profile",
+                    "Заменить источники на ноде источниками из сохранённого профиля",
+                ),
             );
             if ui
                 .add_enabled(
                     self.confirm,
-                    egui::Button::new("Restore saved sources and test"),
+                    egui::Button::new(tr(
+                        "Restore saved sources and test",
+                        "Восстановить сохранённые источники и проверить",
+                    )),
                 )
                 .clicked()
             {
@@ -616,14 +737,27 @@ impl Panel {
         } else if editor.draft != editor.original {
             ui.checkbox(
                 &mut self.confirm,
-                "Update the node now. Save locally only after a successful trial.",
+                tr("Update the node now. Save locally only after a successful trial.", "Обновить ноду сейчас. Сохранить изменения локально только после успешной проверки."),
             );
             if ui
-                .add_enabled(self.confirm, egui::Button::new("Update sources and test"))
+                .add_enabled(
+                    self.confirm,
+                    egui::Button::new(tr(
+                        "Update sources and test",
+                        "Обновить источники и проверить",
+                    )),
+                )
                 .clicked()
             {
                 *action = Some(Action::Save);
             }
         }
     }
+}
+
+
+pub fn change(job: &Job, paths: Vec<String>, masks: Vec<String>) -> Result<()> {
+    let mut editor = Editor::load(job)?;
+    editor.draft = Rules { paths, masks };
+    editor.save(Action::Save)
 }

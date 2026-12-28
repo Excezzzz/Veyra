@@ -1,4 +1,5 @@
-use crate::{backup, connect, plans::Job, store};
+use crate::locale::tr;
+use crate::{connect, plans::Job, store};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -58,7 +59,10 @@ fn sqlite_integrity(bytes: &[u8]) -> Result<()> {
     db.progress_handler(20000, Some(move || started.elapsed().as_secs() > 60))?;
     ensure!(
         db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? == "ok",
-        "SQLite integrity check failed"
+        tr(
+            "SQLite integrity check failed",
+            "Проверка целостности SQLite не пройдена"
+        )
     );
     db.query_row(
         "SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1",
@@ -142,7 +146,10 @@ impl Profile {
             required
                 .iter()
                 .all(|n| index.get(*n).is_some_and(|s| *s > 0)),
-            "Missing required server data"
+            tr(
+                "Missing required server data",
+                "Отсутствуют обязательные данные сервера"
+            )
         );
         Ok(())
     }
@@ -167,19 +174,32 @@ impl Target {
     fn new(profile: &Profile, index: &store::Index, id: usize, path: Option<&str>) -> Result<Self> {
         let mut plan = if id == DATA {
             profile
-                .data(path.context("Choose a file")?)
-                .context("Outside permitted data sources")?
+                .data(path.context(tr("Choose a file", "Выберите файл"))?)
+                .context(tr(
+                    "Outside permitted data sources",
+                    "Файл вне разрешённых источников данных",
+                ))?
         } else {
-            let p = profile.restore.get(id).context("Unknown service")?;
-            ensure!(!p.containers.is_empty(), "Missing service containers");
+            let p = profile
+                .restore
+                .get(id)
+                .context(tr("Unknown service", "Неизвестный сервис"))?;
+            ensure!(
+                !p.containers.is_empty(),
+                tr(
+                    "Missing service containers",
+                    "Для сервиса не указаны контейнеры"
+                )
+            );
             p.clone()
         };
         if let Some(name) = path {
-            let file = under(name, &plan.base).context("Outside service scope")?;
+            let file = under(name, &plan.base)
+                .context(tr("Outside service scope", "Путь вне каталога сервиса"))?;
             ensure!(
                 name.len() <= 4096
                     && (file == plan.file || (plan.tree && !plan.single && !plan.check_proxy)),
-                "Outside service scope"
+                tr("Outside service scope", "Путь вне каталога сервиса")
             );
             plan.file = file.into();
             plan.tree = false;
@@ -193,25 +213,40 @@ impl Target {
         };
         ensure!(
             index.get(&target.main()).is_some_and(|s| *s > 0),
-            "Missing or empty main file"
+            tr(
+                "Missing or empty main file",
+                "Основной файл отсутствует или пуст"
+            )
         );
         for (name, size) in index {
             if let Some(rel) = target.relative(name) {
                 ensure!(
                     !rel.split('/').any(|p| p == ".statusnik-complete"),
-                    "Reserved worker filename"
+                    tr(
+                        "Reserved worker filename",
+                        "Имя файла зарезервировано серверным модулем"
+                    )
                 );
                 ensure!(
                     !sidecar(rel),
-                    "SQLite sidecars cannot be restored separately"
+                    tr(
+                        "SQLite sidecars cannot be restored separately",
+                        "Служебные файлы SQLite нельзя восстанавливать отдельно"
+                    )
                 );
-                target.bytes = target.bytes.checked_add(*size).context("Size overflow")?;
+                target.bytes = target
+                    .bytes
+                    .checked_add(*size)
+                    .context(tr("Size overflow", "Переполнение при подсчёте размера"))?;
                 target.count += 1;
             }
         }
         ensure!(
             target.bytes < 4 << 30,
-            "Worker restore limit is under 4 GiB"
+            tr(
+                "Worker restore limit is under 4 GiB",
+                "Объём данных для восстановления должен быть меньше 4 ГиБ"
+            )
         );
         Ok(target)
     }
@@ -249,7 +284,10 @@ struct Snapshot {
 fn locked(path: &Path) -> Result<File> {
     ensure!(
         path.symlink_metadata()?.is_file(),
-        "Choose a regular snapshot file"
+        tr(
+            "Choose a regular snapshot file",
+            "Выберите обычный файл снимка"
+        )
     );
     Ok(File::options().read(true).share_mode(1).open(path)?)
 }
@@ -307,7 +345,10 @@ impl Snapshot {
     fn open(job: Job, archive: PathBuf) -> Result<Self> {
         ensure!(
             !job.profile.with_extension("sources-pending").try_exists()?,
-            "Finish the pending source update first"
+            tr(
+                "Finish the pending source update first",
+                "Сначала завершите обновление источников"
+            )
         );
         job.validate()?;
         let bytes = fs::read(&job.profile)?;
@@ -315,7 +356,10 @@ impl Snapshot {
         let (alias, _, addr, port) = job.endpoint(Some(&pin))?;
         ensure!(
             matches_node(alias, &archive),
-            "Choose a snapshot named for this node"
+            tr(
+                "Choose a snapshot named for this node",
+                "Выберите снимок с именем этой ноды"
+            )
         );
         let profile: Profile = serde_json::from_slice(&bytes)?;
         let key = store::identity(&job.key)?;
@@ -357,33 +401,54 @@ impl Snapshot {
             if selected && &prefix == b"SQLite format 3\0" {
                 ensure!(
                     target.id != DATA && !json && !pg && size <= 128 << 20,
-                    "SQLite restore requires a configured service and at most 128 MiB"
+                    tr(
+                        "SQLite restore requires a configured service and at most 128 MiB",
+                        "Для восстановления SQLite нужен настроенный сервис и база не больше 128 МиБ"
+                    )
                 );
                 let mut bytes = Vec::with_capacity(size as usize);
                 bytes.extend_from_slice(&prefix);
                 input.read_to_end(&mut bytes)?;
-                ensure!(bytes.len() as u64 == size, "Truncated database");
+                ensure!(
+                    bytes.len() as u64 == size,
+                    tr("Truncated database", "База данных прочитана не полностью")
+                );
                 sqlite_integrity(&bytes)?;
                 if name == main_path {
                     main = Some(Sha256::digest(&bytes).into());
                 }
                 return Ok(());
             }
-            ensure!(!selected || !database(name), "Invalid SQLite header");
+            ensure!(
+                !selected || !database(name),
+                tr("Invalid SQLite header", "Неверный заголовок SQLite")
+            );
             ensure!(
                 !pg || prefix.starts_with(b"PGDMP"),
-                "Invalid PostgreSQL dump"
+                tr("Invalid PostgreSQL dump", "Неверный дамп PostgreSQL")
             );
             let mut body = prefix[..n].chain(input);
             if json {
-                ensure!(size < 16 << 20, "Profile JSON too large");
+                ensure!(
+                    size < 16 << 20,
+                    tr(
+                        "Profile JSON too large",
+                        "Слишком большой JSON-файл профиля"
+                    )
+                );
                 let mut bytes = Vec::new();
                 body.read_to_end(&mut bytes)?;
                 ensure!(
                     serde_json::from_slice::<serde_json::Value>(&bytes)?.is_object(),
-                    "Invalid profile JSON"
+                    tr("Invalid profile JSON", "Некорректный JSON профиля")
                 );
-                ensure!(bytes.len() as u64 == size, "Incomplete profile JSON");
+                ensure!(
+                    bytes.len() as u64 == size,
+                    tr(
+                        "Incomplete profile JSON",
+                        "JSON профиля прочитан не полностью"
+                    )
+                );
                 if name == main_path {
                     main = Some(Sha256::digest(bytes).into());
                 }
@@ -391,28 +456,40 @@ impl Snapshot {
                 let mut hash = Sha256::new();
                 ensure!(
                     io::copy(&mut body, &mut hash)? == size,
-                    "Truncated main file"
+                    tr("Truncated main file", "Основной файл прочитан не полностью")
                 );
                 main = Some(hash.finalize().into());
             }
             Ok(())
         })?;
-        main.context("Recovery point lacks the main file")
+        main.context(tr(
+            "Recovery point lacks the main file",
+            "В страховочной копии нет основного файла",
+        ))
     }
 
     fn run(&self, target: &Target, confirmation: Option<String>) -> Result<Outcome> {
         if let Some(ref typed) = confirmation {
-            ensure!(typed == &self.alias, "Type the node name exactly");
+            ensure!(
+                typed == &self.alias,
+                tr("Type the node name exactly", "Введите точное имя ноды")
+            );
         }
         let mut file = locked(&self.archive)?;
         ensure!(
             digest(&mut file)? == self.revision,
-            "Snapshot changed. Reload it."
+            tr(
+                "Snapshot changed. Reload it.",
+                "Снимок изменился. Загрузите его заново."
+            )
         );
         let key = store::identity(&self.job.key)?;
         ensure!(
             key.to_public().to_string() == self.recipient,
-            "Identity changed. Reload the snapshot."
+            tr(
+                "Identity changed. Reload the snapshot.",
+                "Ключ изменился. Загрузите снимок заново."
+            )
         );
         self.inspect(&mut file, &key, target)?;
         self.send(target, None)?;
@@ -422,21 +499,25 @@ impl Snapshot {
         let mut job = self.job.clone();
         job.folder.push("before-restore");
         fs::create_dir_all(&job.folder)?;
-        let saved = job
-            .collect(Some((&self.pin, &self.recipient)))
-            .context("Recovery backup failed")?;
+        let saved = job.collect(Some((&self.pin, &self.recipient))).context(tr(
+            "Recovery backup failed",
+            "Не удалось создать страховочную копию",
+        ))?;
         let mut backup = locked(&saved)?;
         let index = store::scan(&saved, &key, None)?;
         self.profile.validate(&index)?;
         ensure!(
             index.get(&target.main()).is_some_and(|s| *s > 0),
-            "Empty or missing recovery file"
+            tr(
+                "Empty or missing recovery file",
+                "Страховочный файл отсутствует или пуст"
+            )
         );
         let previous = self.inspect(&mut backup, &key, target)?;
         self.send(target, Some((&mut file, &key, previous)))
             .with_context(|| {
                 format!(
-                    "Restore unconfirmed. Check the server before retrying. Backup at {}",
+                    "{} {}", tr("Restore unconfirmed. Check the server before retrying. Backup at", "Восстановление не подтверждено. Перед повтором проверьте сервер. Путь к копии"),
                     saved.display()
                 )
             })?;
@@ -453,7 +534,10 @@ impl Snapshot {
         let (mut cmd, source) = self.job.ssh(addr, port, &remote)?;
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
         let write = (|| -> Result<()> {
-            let mut out = child.stdin.take().context("Missing SSH input")?;
+            let mut out = child
+                .stdin
+                .take()
+                .context(tr("Missing SSH input", "Недоступен входной поток SSH"))?;
             if target.narrowed {
                 let path = target.main();
                 out.write_all(&(path.len() as u32).to_be_bytes())?;
@@ -466,7 +550,10 @@ impl Snapshot {
                         if target.relative(name).is_some() {
                             ensure!(
                                 size == target.bytes && io::copy(input, &mut out)? == size,
-                                "Truncated restore data"
+                                tr(
+                                    "Truncated restore data",
+                                    "Данные для восстановления прочитаны не полностью"
+                                )
                             );
                         }
                         Ok(())
@@ -489,11 +576,18 @@ impl Snapshot {
         write?;
         ensure!(
             status.success(),
-            "Worker refused restore or SSH failed. Check host key, worker version, profile, access and disk space."
+            tr(
+                "Worker refused restore or SSH failed. Check host key, worker version, profile, access and disk space.",
+                "Серверный модуль отклонил восстановление или произошла ошибка SSH. Проверьте ключ хоста, версию модуля, профиль, права доступа и свободное место."
+            )
         );
         ensure!(
-            backup::route(addr, &self.job.adapter)? == source,
-            "VPN route changed"
+            self.job.source(addr)? == source,
+            if self.job.direct {
+                tr("Direct route changed", "Прямой маршрут изменился")
+            } else {
+                tr("VPN route changed", "Маршрут VPN изменился")
+            }
         );
         Ok(())
     }
@@ -566,7 +660,7 @@ impl Panel {
         };
     }
     pub fn show(&mut self, ui: &mut egui::Ui, job: &Job, archive: &Path) {
-        ui.heading("Restore to server");
+        ui.heading(tr("Restore to server", "Восстановление на сервер"));
         if self.busy() {
             ui.spinner();
             ui.label(&self.status);
@@ -575,9 +669,12 @@ impl Panel {
             return;
         }
         if let Some(handle) = self.task.take() {
-            let result = handle
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Interrupted. Verify server state.")));
+            let result = handle.join().unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(tr(
+                    "Interrupted. Verify server state.",
+                    "Операция прервана. Проверьте состояние сервера."
+                )))
+            });
             self.status = match result {
                 Ok(Outcome::Loaded(snapshot)) => {
                     self.snapshot = Some(snapshot);
@@ -585,10 +682,21 @@ impl Panel {
                 }
                 Ok(Outcome::Checked) => {
                     self.checked = true;
-                    "Check passed. No server files changed.".into()
+                    tr(
+                        "Check passed. No server files changed.",
+                        "Проверка пройдена. Файлы на сервере не изменены.",
+                    )
+                    .into()
                 }
                 Ok(Outcome::Restored(path)) => {
-                    format!("Restored. Encrypted recovery copy at {}", path.display())
+                    format!(
+                        "{} {}",
+                        tr(
+                            "Restored. Encrypted recovery copy at",
+                            "Данные восстановлены. Путь к зашифрованной страховочной копии"
+                        ),
+                        path.display()
+                    )
                 }
                 Err(e) => format!("{e:#}"),
             };
@@ -612,23 +720,39 @@ impl Panel {
             ui.label(&self.status);
         }
         if archive.as_os_str().is_empty() || job.profile.as_os_str().is_empty() {
-            ui.label("Choose a server profile and an encrypted snapshot first.");
+            ui.label(tr(
+                "Choose a server profile and an encrypted snapshot first.",
+                "Сначала выберите профиль сервера и зашифрованный снимок.",
+            ));
             return;
         }
         ui.label(archive.display().to_string());
         ui.label(format!(
-            "Profile   {}   ·   VPN   {}",
+            "{}   {}   ·   {}",
+            tr("Profile", "Профиль"),
             job.profile.display(),
-            job.adapter
+            if job.direct {
+                tr("Direct SSH", "Прямое SSH-подключение").to_owned()
+            } else {
+                format!("VPN   {}", job.adapter)
+            }
         ));
-        if ui.button("Load and verify snapshot").clicked() {
+        if ui
+            .button(tr(
+                "Load and verify snapshot",
+                "Загрузить и проверить снимок",
+            ))
+            .clicked()
+        {
             let filter = std::mem::take(&mut self.filter);
             self.focus(filter);
             let job = job.clone();
             let archive = archive.to_owned();
-            self.start(ui, "Verifying snapshot…", move || {
-                Ok(Outcome::Loaded(Arc::new(Snapshot::open(job, archive)?)))
-            });
+            self.start(
+                ui,
+                tr("Verifying snapshot…", "Проверяем снимок…"),
+                move || Ok(Outcome::Loaded(Arc::new(Snapshot::open(job, archive)?))),
+            );
             return;
         }
         let Some(s) = self.snapshot.clone() else {
@@ -638,23 +762,37 @@ impl Panel {
         ui.strong(format!("{}   ·   {}", s.alias, s.endpoint));
         if let Some(target) = self.target.clone() {
             ui.label(format!(
-                "{}   ·   {} files   ·   {} bytes",
+                "{}   ·   {} {}   ·   {} {}",
                 target.main(),
+                tr("Files", "Файлов"),
                 target.count,
+                tr("Bytes", "Байт"),
                 target.bytes
             ));
-            ui.label(format!("Destination   {}", target.plan.mount));
+            ui.label(format!(
+                "{}   {}",
+                tr("Destination", "Куда восстановить"),
+                target.plan.mount
+            ));
             if target.plan.tree {
-                ui.label("The full service tree in this snapshot will be written.");
+                ui.label(tr(
+                    "The full service tree in this snapshot will be written.",
+                    "Будет записано всё дерево файлов сервиса из этого снимка.",
+                ));
             }
             if target.id != DATA {
                 ui.label(format!(
-                    "Service   {}   ·   Containers will restart   {}",
+                    "{}   {}   ·   {}   {}",
+                    tr("Service", "Сервис"),
                     target.plan.title,
+                    tr("Containers will restart", "Контейнеры будут перезапущены"),
                     target.plan.containers.join(", ")
                 ));
             }
-            if ui.button("Change selection").clicked() {
+            if ui
+                .button(tr("Change selection", "Изменить выбор"))
+                .clicked()
+            {
                 self.target = None;
                 self.checked = false;
                 self.confirm.clear();
@@ -662,30 +800,49 @@ impl Panel {
                 return;
             }
             if !self.checked {
-                if ui.button("Check on server without changes").clicked() {
-                    self.start(ui, "Checking snapshot and server…", move || {
-                        s.run(&target, None)
-                    });
+                if ui
+                    .button(tr(
+                        "Check on server without changes",
+                        "Проверить на сервере без изменений",
+                    ))
+                    .clicked()
+                {
+                    self.start(
+                        ui,
+                        tr(
+                            "Checking snapshot and server…",
+                            "Проверяем снимок и сервер…",
+                        ),
+                        move || s.run(&target, None),
+                    );
                 }
                 return;
             }
             ui.label(format!(
-                "Existing data will be overwritten after a fresh encrypted backup in {}.",
+                "{} {}.",
+                tr(
+                    "Existing data will be overwritten after a fresh encrypted backup in",
+                    "Данные будут перезаписаны после создания новой зашифрованной копии в папке"
+                ),
                 job.folder.join("before-restore").display()
             ));
-            ui.label(format!("Type {} to confirm", s.alias));
+            ui.label(format!(
+                "{} {}",
+                tr("To confirm, type", "Для подтверждения введите"),
+                s.alias
+            ));
             ui.text_edit_singleline(&mut self.confirm);
             if ui
                 .add_enabled(
                     self.confirm == s.alias,
-                    egui::Button::new("Back up and restore"),
+                    egui::Button::new(tr("Back up and restore", "Создать копию и восстановить")),
                 )
                 .clicked()
             {
                 let typed = std::mem::take(&mut self.confirm);
                 self.start(
                     ui,
-                    "Rechecking, backing up and restoring. Keep Veyra open…",
+                    tr("Rechecking, backing up and restoring. Keep Veyra open…", "Повторно проверяем, создаём копию и восстанавливаем данные. Не закрывайте Veyra…"),
                     move || s.run(&target, Some(typed)),
                 );
             }
@@ -693,14 +850,24 @@ impl Panel {
         }
         for (id, p) in s.profile.restore.iter().enumerate() {
             if ui
-                .button(format!("Restore service   ·   {}", p.title))
+                .button(format!(
+                    "{}   ·   {}",
+                    tr("Restore service", "Восстановить сервис"),
+                    p.title
+                ))
                 .clicked()
             {
                 self.select(Target::new(&s.profile, &s.index, id, None));
             }
         }
-        ui.label("Single file   ·   SQLite requires a configured service.");
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by archive path"));
+        ui.label(tr(
+            "Single file   ·   SQLite requires a configured service.",
+            "Отдельный файл   ·   Для SQLite нужен настроенный сервис.",
+        ));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text(tr("Filter by archive path", "Фильтр по пути в архиве")),
+        );
         let mut shown = 0;
         egui::ScrollArea::vertical()
             .max_height(280.)
@@ -726,15 +893,49 @@ impl Panel {
                         }
                     }
                     if shown >= 100 {
-                        ui.weak("Filter to see more files.");
+                        ui.weak(tr(
+                            "Filter to see more files.",
+                            "Уточните фильтр, чтобы увидеть другие файлы.",
+                        ));
                         break;
                     }
                 }
                 if shown == 0 {
-                    ui.weak("No eligible files match this profile and filter.");
+                    ui.weak(tr(
+                        "No eligible files match this profile and filter.",
+                        "Нет подходящих файлов для этого профиля и фильтра.",
+                    ));
                 }
             });
     }
 }
 
 // Exercise only the local half of the protocol. Never create an SSH process here.
+
+pub fn revision(path: &Path) -> Result<[u8; 32]> {
+    digest(&mut locked(path)?)
+}
+pub fn recover(
+    job: Job,
+    archive: PathBuf,
+    id: usize,
+    name: Option<&str>,
+    confirmation: Option<String>,
+    expected: [u8; 32],
+) -> Result<String> {
+    let s = Snapshot::open(job, archive)?;
+    ensure!(s.revision == expected, "Snapshot changed");
+    let target = Target::new(&s.profile, &s.index, id, name)?;
+    match s.run(&target, confirmation)? {
+        Outcome::Checked => Ok("OK".into()),
+        Outcome::Restored(path) => Ok(format!(
+            "{} {}",
+            tr(
+                "Restored. Recovery backup:",
+                "Восстановлено. Страховочная копия:"
+            ),
+            path.display()
+        )),
+        _ => anyhow::bail!("Unexpected restore state"),
+    }
+}

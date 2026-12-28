@@ -1,11 +1,12 @@
 [package]
 name = "veyra"
-version = "1.6.0-beta.4"
+version = "1.6.0-beta.5"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+chrono="0.4"
 age = "0.13"
 anyhow = "1"
 flate2 = "1"
@@ -15,17 +16,23 @@ serde = {version="1",features=["derive"]}
 serde_json = "1"
 sha2 = "0.10"
 regex = "1"
-image = { version = "0.25", default-features = false, features = ["png","jpeg","bmp"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","bmp","webp","gif"] }
 zip = { version = "9.10.1", default-features = false }
 resvg = {version="0.49",default-features=false,features=["text","system-fonts"]}
 roxmltree="0.21"
 [target.'cfg(windows)'.dependencies]
+gpui = "0.3"
+gpui_platform = "0.3"
+gpui-component = "=1.1.0"
+gpui-kit-assets = { version = "=1.1.0", features = ["bundled"] }
+jiff = "1"
+tokio = { version = "1", features = ["sync"] }
 raw-window-handle="0.6"
 windows = {version="0.62.2",features=["Data_Pdf","Storage_Streams","Foundation","Win32_System_WinRT"]}
 rusqlite = {version="0.44",features=["bundled","serialize","hooks"]}
 eframe = { version = "0.32.3", default-features = false, features = ["glow","default_fonts"] }
 rfd = "0.15"
-windows-sys = { version="0.61", features=["Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_System_SystemInformation","Win32_Security_Cryptography","Win32_Foundation","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi"] }
+windows-sys = { version="0.61", features=["Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_System_SystemInformation","Win32_Security_Cryptography","Win32_Foundation","Win32_Globalization","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi"] }
 [profile.release]
 strip = true
 opt-level = 2

@@ -1,8 +1,12 @@
+use crate::locale::tr;
 use anyhow::{Result, ensure};
 use resvg::{tiny_skia, usvg};
 
 pub fn svg(source: &str) -> Result<image::RgbaImage> {
-    ensure!(source.len() <= 2 << 20, "SVG exceeds 2 MiB");
+    ensure!(
+        source.len() <= 2 << 20,
+        tr("SVG exceeds 2 MiB", "Размер SVG превышает 2 МиБ")
+    );
     let xml = roxmltree::Document::parse_with_options(
         source,
         roxmltree::ParsingOptions {
@@ -10,11 +14,17 @@ pub fn svg(source: &str) -> Result<image::RgbaImage> {
             ..Default::default()
         },
     )?;
-    ensure!(xml.root_element().tag_name().name() == "svg", "Invalid SVG");
+    ensure!(
+        xml.root_element().tag_name().name() == "svg",
+        tr("Invalid SVG", "Некорректный SVG")
+    );
     let mut has_text = false;
     for node in xml.descendants().filter(|n| n.is_element()) {
         // Keep resource expansion and intermediate render surfaces bounded.
-        ensure!(node.ancestors().take(65).count() <= 64, "SVG too deep");
+        ensure!(
+            node.ancestors().take(65).count() <= 64,
+            tr("SVG too deep", "Слишком большая глубина вложенности SVG")
+        );
         let tag = node.tag_name().name();
         has_text |= tag == "text";
         ensure!(
@@ -31,7 +41,7 @@ pub fn svg(source: &str) -> Result<image::RgbaImage> {
             ) && node
                 .attributes()
                 .all(|a| a.name() != "href" || a.value().starts_with('#')),
-            "Unsupported SVG resource"
+            tr("Unsupported SVG resource", "Неподдерживаемый ресурс SVG")
         );
     }
     // usvg's default resolver can open absolute paths even without resources_dir.
@@ -48,12 +58,15 @@ pub fn svg(source: &str) -> Result<image::RgbaImage> {
     let tree = usvg::Tree::from_xmltree(&xml, &options)?;
     let size = tree.size();
     let longest = size.width().max(size.height());
-    ensure!((0.01..=1_000_000.).contains(&longest), "Invalid SVG size");
+    ensure!(
+        (0.01..=1_000_000.).contains(&longest),
+        tr("Invalid SVG size", "Некорректный размер SVG")
+    );
     let scale = (2048. / longest).min(1.);
     let width = (size.width() * scale).round().max(1.) as u32;
     let height = (size.height() * scale).round().max(1.) as u32;
-    let mut pixmap =
-        tiny_skia::Pixmap::new(width, height).ok_or_else(|| anyhow::anyhow!("Invalid SVG size"))?;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| anyhow::anyhow!(tr("Invalid SVG size", "Некорректный размер SVG")))?;
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
@@ -68,10 +81,11 @@ pub fn svg(source: &str) -> Result<image::RgbaImage> {
 }
 
 #[cfg(windows)]
-pub use pdf::Pdf;
+pub use pdf::{Pdf, render_page};
 
 #[cfg(windows)]
 mod pdf {
+    use crate::locale::tr;
     use anyhow::{Result, ensure};
     use eframe::egui::{self, ColorImage, TextureHandle};
     use std::sync::mpsc::{self, Receiver, Sender};
@@ -96,6 +110,25 @@ mod pdf {
         pages: Vec<(usize, Option<TextureHandle>)>,
     }
 
+    pub fn render_page(bytes: Vec<u8>, page: u32) -> Result<(Vec<u8>, u32)> {
+        let pdf = Pdf::new(bytes)?;
+        let wait = std::time::Duration::from_secs(30);
+        let Reply::Opened(count) = pdf.replies.recv_timeout(wait)? else {
+            anyhow::bail!("PDF")
+        };
+        ensure!((page as usize) < count);
+        pdf.requests.send(page as usize)?;
+        let Reply::Page(_, Some(img)) = pdf.replies.recv_timeout(wait)? else {
+            anyhow::bail!("PDF")
+        };
+        let rgba = image::RgbaImage::from_fn(img.size[0] as u32, img.size[1] as u32, |x, y| {
+            image::Rgba(img[(x as usize, y as usize)].to_srgba_unmultiplied())
+        });
+        Ok((
+            crate::native::png(rgba).map_err(anyhow::Error::msg)?,
+            count as u32,
+        ))
+    }
     impl Pdf {
 
         pub fn new(bytes: Vec<u8>) -> Result<Self> {
@@ -136,9 +169,10 @@ mod pdf {
                     self.pages.push((index, texture));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    ui.label(
+                    ui.label(tr(
                         "PDF preview unavailable. Check the document and Windows PDF support.",
-                    );
+                        "Просмотр PDF недоступен. Проверьте документ и поддержку PDF в Windows.",
+                    ));
                     return;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -167,12 +201,14 @@ mod pdf {
                                 egui::Rect::from_center_size(area.center(), size * scale),
                             );
                         }
-                        Some((_, None)) => label.push_str(" · Page unavailable"),
+                        Some((_, None)) => {
+                            label.push_str(tr(" · Page unavailable", " · Страница недоступна"))
+                        }
                         None => {
                             if !self.pending {
                                 self.pending = self.requests.send(index).is_ok();
                             }
-                            label.push_str(" · Loading…");
+                            label.push_str(tr(" · Loading…", " · Загрузка…"));
                         }
                     }
                     ui.painter().text(
@@ -196,12 +232,18 @@ mod pdf {
         let writer = DataWriter::new()?;
         writer.WriteBytes(&bytes)?;
         let written = input.WriteAsync(&writer.DetachBuffer()?)?.join()?;
-        ensure!(written as usize == bytes.len(), "Incomplete PDF");
+        ensure!(
+            written as usize == bytes.len(),
+            tr("Incomplete PDF", "PDF записан не полностью")
+        );
         drop(bytes);
         input.Seek(0)?;
         let document = PdfDocument::LoadFromStreamAsync(&input)?.join()?;
         let count = document.PageCount()? as usize;
-        ensure!((1..=10_000).contains(&count), "Invalid PDF page count");
+        ensure!(
+            (1..=10_000).contains(&count),
+            tr("Invalid PDF page count", "Некорректное число страниц PDF")
+        );
         if replies.send(Reply::Opened(count)).is_ok() {
             for index in requests {
                 let image = render(&document, index as u32).ok();
@@ -221,7 +263,7 @@ mod pdf {
                 && size.Height.is_finite()
                 && size.Width > 0.
                 && size.Height > 0.,
-            "Invalid PDF page"
+            tr("Invalid PDF page", "Некорректная страница PDF")
         );
         let longest = size.Width.max(size.Height);
         let options = PdfPageRenderOptions::new()?;
@@ -234,7 +276,13 @@ mod pdf {
         page.Close()?;
         result?;
         let len = u32::try_from(output.Size()?)?;
-        ensure!((1..=20 << 20).contains(&len), "Invalid PDF raster size");
+        ensure!(
+            (1..=20 << 20).contains(&len),
+            tr(
+                "Invalid PDF raster size",
+                "Некорректный размер растрового изображения PDF"
+            )
+        );
         output.Seek(0)?;
         let buffer = output
             .ReadAsync(&Buffer::Create(len)?, len, InputStreamOptions::None)?

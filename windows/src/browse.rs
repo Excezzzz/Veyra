@@ -2,20 +2,26 @@ use crate::{privacy, store};
 use anyhow::{Result, ensure};
 use std::io::Cursor;
 
-fn archive(name: &str, bytes: &[u8]) -> Result<Option<String>> {
+pub(crate) fn archive(name: &str, bytes: &[u8]) -> Result<Option<String>> {
     use std::{fmt::Write, io::Read};
     let mut list = String::new();
     let mut append = |name: &str| -> Result<()> {
         ensure!(
             name.len() <= 4096 && list.len() + name.len() < 128 * 1024,
-            "Archive listing too large"
+            crate::locale::tr(
+                "Archive listing too large",
+                "Слишком большой список файлов архива"
+            )
         );
         writeln!(list, "{}", name.escape_debug())?;
         Ok(())
     };
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         let zip = zip::ZipArchive::new(Cursor::new(bytes))?;
-        ensure!(zip.len() <= 4096, "More than 4096 entries");
+        ensure!(
+            zip.len() <= 4096,
+            crate::locale::tr("More than 4096 entries", "Более 4096 записей")
+        );
         for entry in zip.file_names() {
             append(&entry?)?;
         }
@@ -29,7 +35,10 @@ fn archive(name: &str, bytes: &[u8]) -> Result<Option<String>> {
         };
         let mut tar = tar::Archive::new(input.take(32 << 20));
         for (i, entry) in tar.entries()?.raw(true).enumerate() {
-            ensure!(i < 4096, "More than 4096 entries");
+            ensure!(
+                i < 4096,
+                crate::locale::tr("More than 4096 entries", "Более 4096 записей")
+            );
             let e = entry?;
             if !matches!(e.header().entry_type().as_byte(), b'x' | b'g' | b'L' | b'K') {
                 append(&String::from_utf8_lossy(&e.path_bytes()))?;
@@ -38,7 +47,10 @@ fn archive(name: &str, bytes: &[u8]) -> Result<Option<String>> {
     } else {
         return Ok(None);
     }
-    Ok(Some(format!("Archive listing only\n\n{list}")))
+    Ok(Some(format!(
+        "{}\n\n{list}",
+        crate::locale::tr("Archive listing only", "Содержимое архива")
+    )))
 }
 pub enum Content {
     Text(String),
@@ -54,7 +66,10 @@ pub struct Preview {
 }
 impl Preview {
     pub fn new(name: String, bytes: Vec<u8>) -> Result<Self> {
-        ensure!(bytes.len() as u64 <= store::LIMIT, "Preview limit is 8 MiB");
+        ensure!(
+            bytes.len() as u64 <= store::LIMIT,
+            crate::locale::tr("Preview limit is 8 MiB", "Лимит просмотра 8 МиБ")
+        );
         let mut masked = privacy::requires_reveal(&name);
         let content = if matches!(
             image::guess_format(&bytes),
@@ -69,7 +84,7 @@ impl Preview {
             let image = reader.decode()?;
             ensure!(
                 u64::from(image.width()) * u64::from(image.height()) <= 16_000_000,
-                "Image too large"
+                crate::locale::tr("Image too large", "Слишком большое изображение")
             );
             Content::Image(
                 if image.width().max(image.height()) > 2048 {
@@ -130,7 +145,10 @@ pub fn validate(path: &str) -> Result<()> {
                     p,
                     "" | "." | ".." | ".ssh" | ".gnupg" | "statusnik-backup"
                 ))),
-        "Use an absolute path without restricted directories"
+        crate::locale::tr(
+            "Use an absolute path without restricted directories",
+            "Введите абсолютный путь без защищённых каталогов"
+        )
     );
     Ok(())
 }
@@ -179,20 +197,29 @@ pub fn parse(path: String, bytes: &[u8]) -> Result<View> {
         bytes.len() >= 9
             && bytes.starts_with(b"VYR2")
             && u32::from_be_bytes(bytes[4..8].try_into()?) as usize == bytes.len() - 8,
-        "Incomplete SSH response"
+        crate::locale::tr("Incomplete SSH response", "Неполный ответ SSH")
     );
     match bytes[8] {
         b'D' => {
             let mut rows: Rows = serde_json::from_slice(&bytes[9..])?;
-            ensure!(rows.len() <= 20000, "Too many entries");
+            ensure!(
+                rows.len() <= 20000,
+                crate::locale::tr("Too many entries", "Слишком много записей")
+            );
             for (name, _, _) in &rows {
-                ensure!(!name.contains('/') && !name.is_empty(), "Invalid filename");
+                ensure!(
+                    !name.contains('/') && !name.is_empty(),
+                    crate::locale::tr("Invalid filename", "Некорректное имя файла")
+                );
                 validate(&format!("/{name}"))?;
             }
             rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             Ok(View::Directory(path, rows))
         }
         b'F' => Ok(View::File(Preview::new(path, bytes[9..].to_vec())?)),
-        _ => anyhow::bail!("Unknown SSH response"),
+        _ => anyhow::bail!(crate::locale::tr(
+            "Unknown SSH response",
+            "Неизвестный ответ SSH"
+        )),
     }
 }

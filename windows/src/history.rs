@@ -23,15 +23,27 @@ impl Snapshot {
             .profile
             .file_stem()
             .and_then(|s| s.to_str())
-            .context("Invalid node name")?;
-        ensure!(crate::connect::name(alias), "Invalid node name");
+            .context(crate::locale::tr(
+                "Invalid node name",
+                "Некорректное имя узла",
+            ))?;
+        ensure!(
+            crate::connect::name(alias),
+            crate::locale::tr("Invalid node name", "Некорректное имя узла")
+        );
         Ok(plan
             .job
             .folder
             .join(format!("{alias}-{}.tar.gz.age", self.stamp)))
     }
     fn digest(path: &Path) -> Result<String> {
-        ensure!(path.symlink_metadata()?.is_file(), "Not a regular snapshot");
+        ensure!(
+            path.symlink_metadata()?.is_file(),
+            crate::locale::tr(
+                "Not a regular snapshot",
+                "Снимок должен быть обычным файлом"
+            )
+        );
         let mut hash = Sha256::new();
         io::copy(&mut File::open(path)?, &mut hash)?;
         Ok(format!("{:x}", hash.finalize()))
@@ -42,21 +54,30 @@ impl Snapshot {
             .and_then(|s| s.to_str())
             .and_then(|s| s.strip_suffix(".tar.gz.age"))
             .and_then(|s| s.rsplit('-').next())
-            .context("Invalid backup filename")?
+            .context(crate::locale::tr(
+                "Invalid backup filename",
+                "Некорректное имя резервной копии",
+            ))?
             .parse()?;
         let row = Self {
             stamp,
             size: path.metadata()?.len(),
             digest: Self::digest(path)?,
         };
-        ensure!(row.path(plan)? == path, "Unexpected backup path");
+        ensure!(
+            row.path(plan)? == path,
+            crate::locale::tr("Unexpected backup path", "Неожиданный путь к копии")
+        );
         Ok(row)
     }
     pub fn checked(&self, plan: &Plan) -> Result<PathBuf> {
         let path = self.path(plan)?;
         ensure!(
             Self::digest(&path)? == self.digest,
-            "Snapshot changed. Cleanup stopped"
+            crate::locale::tr(
+                "Snapshot changed. Cleanup stopped",
+                "Снимок изменился. Очистка остановлена."
+            )
         );
         Ok(path)
     }
@@ -75,13 +96,19 @@ impl Plan {
         if self.keep == 0 || self.history.len() <= self.keep {
             return Ok(());
         }
-        ensure!((2..=365).contains(&self.keep), "Invalid retention");
+        ensure!(
+            (2..=365).contains(&self.keep),
+            crate::locale::tr("Invalid retention", "Неверное число хранимых копий")
+        );
         // Verify retained copies still exist before deleting anything. Never glob a folder.
         for item in &self.history[..self.keep] {
             let meta = item.path(self)?.symlink_metadata()?;
             ensure!(
                 meta.is_file() && meta.len() == item.size,
-                "Retained backup unavailable"
+                crate::locale::tr(
+                    "Retained backup unavailable",
+                    "Сохраняемая копия недоступна"
+                )
             );
         }
         self.history[1].checked(self)?;
@@ -102,17 +129,23 @@ impl Plan {
         let new = store::identity(key)?;
         ensure!(
             old.to_public().to_string() == self.recipient,
-            "Current identity changed"
+            crate::locale::tr("Current identity changed", "Текущий ключ изменился")
         );
         ensure!(
             new.to_public().to_string() != self.recipient,
-            "Select a different identity"
+            crate::locale::tr("Select a different identity", "Выберите другой ключ")
         );
         ensure!(
             destination.is_dir() && destination.read_dir()?.next().is_none(),
-            "Choose an empty directory"
+            crate::locale::tr("Choose an empty directory", "Выберите пустую папку")
         );
-        ensure!(!self.history.is_empty(), "Run this plan once first");
+        ensure!(
+            !self.history.is_empty(),
+            crate::locale::tr(
+                "Run this plan once first",
+                "Сначала запустите план хотя бы один раз"
+            )
+        );
         let mut next = self.clone();
         next.job.key = key.into();
         next.job.folder = destination.into();
@@ -132,7 +165,7 @@ impl Plan {
         }
         ensure!(
             store::identity(key)?.to_public().to_string() == next.recipient,
-            "Replacement key changed"
+            crate::locale::tr("Replacement key changed", "Новый ключ изменился")
         );
         Ok(next)
     }

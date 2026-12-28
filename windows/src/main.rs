@@ -1,10 +1,16 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
 mod backup;
+#[cfg(windows)]
+mod batch;
 mod browse;
 mod connect;
 mod documents;
 mod history;
+mod locale;
+mod motion;
+#[cfg(windows)]
+mod native;
 mod plans;
 #[path = "../../src/privacy.rs"]
 mod privacy;
@@ -17,6 +23,8 @@ mod store;
 mod tray;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+include!("../../src/main.rs");
 
 fn run() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args_os()
@@ -43,6 +51,7 @@ fn run() -> anyhow::Result<()> {
         #[cfg(windows)]
         [op, profile, user, adapter, key, folder] if op == std::path::Path::new("--backup") => {
             plans::Job {
+                direct: false,
                 profile: profile.clone(),
                 user: user.to_string_lossy().into(),
                 adapter: adapter.to_string_lossy().into(),
@@ -53,11 +62,32 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         #[cfg(windows)]
-        [] => ui::open(),
+        [op, profile, user, key, folder] if op == std::path::Path::new("--backup-direct") => {
+            plans::Job {
+                direct: true,
+                profile: profile.clone(),
+                user: user.to_string_lossy().into(),
+                adapter: String::new(),
+                key: key.clone(),
+                folder: folder.clone(),
+            }
+            .run()?;
+            Ok(())
+        }
+        #[cfg(windows)]
+        [op] if op == std::path::Path::new("--classic") => {
+            locale::init();
+            ui::open()
+        }
         _ => anyhow::bail!("Invalid arguments"),
     }
 }
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 {
+        native::start();
+        return std::process::ExitCode::SUCCESS;
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

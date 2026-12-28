@@ -137,7 +137,8 @@ struct Data {
 }
 #[derive(Default)]
 struct Motion {
-    rail: Option<(std::time::Instant, f32)>,
+    rail: std::rc::Rc<RailMarker>,
+    modes: [Option<(std::time::Instant,f32)>;2],
     chart_selector: [Option<(std::time::Instant, f32)>; 2],
     tab: Option<(std::time::Instant, [f32; 3])>,
     rows: Option<std::time::Instant>,
@@ -166,13 +167,41 @@ fn ease(t: f32) -> f32 {
 fn wave(elapsed: f32, index: usize, count: usize, spread: f32, duration: f32) -> f32 {
     ease((elapsed - spread * index as f32 / count.saturating_sub(1).max(1) as f32) / duration)
 }
-fn rail_index(page: Page) -> Option<f32> {
-    match page {
-        Home => Some(0.),
-        History => Some(1.),
-        Activity => Some(2.),
-        Keys => Some(3.),
-        _ => None,
+#[derive(Default)]
+struct RailMarker {
+    target: std::cell::Cell<Option<(usize, Bounds<gpui::Pixels>)>>,
+    state: std::cell::Cell<Option<(usize, f32, f32, std::time::Instant)>>,
+}
+impl RailMarker {
+    fn paint(&self, w: &mut Window, speed: f32, ink: gpui::Rgba) {
+        let Some((id, mut bounds)) = self.target.take() else {
+            self.state.set(None);
+            return;
+        };
+        let goal = f32::from(bounds.top());
+        let now = std::time::Instant::now();
+        let (last, mut y, mut velocity, time) = self.state.get().unwrap_or((id, goal, 0., now));
+        // Retarget from the last painted frame. Scrolling a settled row tracks it exactly.
+        if speed == 0. || (id == last && velocity == 0.) {
+            y = goal;
+            velocity = 0.;
+        } else {
+            let dt = if id != last { 0.001 } else { (now-time).as_secs_f32().min(0.06)*speed };
+            let delta = y-goal;
+            let impulse = (velocity+delta*30.)*dt;
+            let decay = (-30.*dt).exp();
+            y = goal+(delta+impulse)*decay;
+            velocity = (velocity-30.*impulse)*decay;
+            if (goal-y).abs() < 0.12 && velocity.abs() < 4. {
+                y = goal;
+                velocity = 0.;
+            } else {
+                w.request_animation_frame();
+            }
+        }
+        self.state.set(Some((id,y,velocity,now)));
+        bounds.origin.y=px(y);
+        w.paint_quad(gpui::outline(bounds,ink,Default::default()).corner_radii(px(6.)));
     }
 }
 fn row_fade(ms: f32, index: usize, count: usize) -> f32 {
@@ -205,6 +234,13 @@ fn tab_weights(index: usize, from: [f32; 3], progress: f32) -> [f32; 3] {
     std::array::from_fn(|i| from[i] + (u8::from(index == i) as f32 - from[i]) * ease(progress))
 }
 impl Motion {
+    fn mode_position(&self,group:usize,selected:bool,speed:f32)->f32{
+        let goal=u8::from(selected) as f32;
+        self.modes[group].map_or(goal,|(start,from)|{
+            let t=(start.elapsed().as_secs_f32()*speed/0.23).min(1.);
+            from+(goal-from)*t*t*(3.-2.*t)
+        })
+    }
     fn weights(&self, index: usize, speed: f32) -> [f32; 3] {
         let (from, t) = self.tab.map_or(([0.; 3], 1.), |(start, from)| {
             (from, start.elapsed().as_secs_f32() * speed / 0.2)
@@ -241,14 +277,11 @@ impl Motion {
         {
             self.tab = None;
         }
-        if !enabled
-            || self
-                .rail
-                .is_some_and(|(t, _)| t.elapsed() >= prefs.duration(205))
-        {
-            self.rail = None
+        let mut active = !self.folds.is_empty() || self.tab.is_some();
+        for entry in &mut self.modes {
+            if !enabled || entry.is_some_and(|(t,_)|t.elapsed()>=prefs.duration(230)){*entry=None}
+            active |= entry.is_some();
         }
-        let mut active = !self.folds.is_empty() || self.tab.is_some() || self.rail.is_some();
         for entry in &mut self.chart_selector {
             if !enabled || !home || entry.is_some_and(|(t, _)| t.elapsed() >= prefs.duration(190)) {
                 *entry = None
@@ -357,17 +390,17 @@ struct Desk {
 }
 #[path = "privacy.rs"]
 mod privacy;
-use privacy::requires_reveal;
-pub(super) use privacy::sensitive_text;
+use self::privacy::requires_reveal;
+pub(super) use self::privacy::sensitive_text;
 // Compare only hosts present on both dates. Opposite changes must not cancel out.
 fn size_change(copies: &[CopyInfo], before: &str, after: &str) -> Option<(u64, u64)> {
     copies
         .iter()
-        .filter(|c| c.date == after)
+        .filter(|c| calendar_day(&c.date) == after)
         .filter_map(|c| {
             copies
                 .iter()
-                .find(|old| old.date == before && old.host == c.host)
+                .find(|old| calendar_day(&old.date) == before && old.host == c.host)
                 .map(|old| {
                     (
                         c.bytes.saturating_sub(old.bytes),
@@ -429,6 +462,10 @@ fn time(t: i64, fmt: &str) -> String {
 fn day_window(len: usize, slots: usize, selected: Option<usize>) -> usize {
     let last = len.saturating_sub(slots);
     selected.map_or(last, |i| i.saturating_sub(slots / 2).min(last))
+}
+// Windows schedules can retain several snapshots on the same calendar day.
+fn calendar_day(id: &str) -> &str {
+    id.split_once(' ').map_or(id, |(date, _)| date)
 }
 fn display_date(raw: &str, ru: bool) -> String {
     if ru && let Ok(d) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
@@ -643,6 +680,9 @@ impl Desk {
         }
         self.motion.ready = true;
         self.dark = dark;
+        #[cfg(windows)]
+        tray::CLOSE.store(self.prefs.close_to_tray,Ordering::Relaxed);
+        #[cfg(unix)]
         crate::tray::theme(self.dark);
         crate::tray::RU.store(
             self.prefs.language == "ru",
@@ -673,17 +713,17 @@ impl Desk {
                     std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
                 for e in &events {
                     if matches!(e.kind.as_str(), "added" | "changed") {
-                        seen.entry(e.date.clone())
+                        seen.entry(calendar_day(&e.date).to_owned())
                             .or_default()
                             .insert(e.host.clone());
                     }
                 }
                 let mut disk = HashMap::<String, usize>::new();
                 for c in &copies {
-                    seen.entry(c.date.clone())
+                    seen.entry(calendar_day(&c.date).to_owned())
                         .or_default()
                         .insert(c.host.clone());
-                    *disk.entry(c.date.clone()).or_default() += 1;
+                    *disk.entry(calendar_day(&c.date).to_owned()).or_default() += 1;
                 }
                 Ok(Data {
                     seen,
@@ -1135,7 +1175,11 @@ impl Desk {
             name,
             "overview" | "copies" | "keys" | "activity" | "preferences" | "rail-node"
         );
-        let sliding = matches!(name, "overview" | "copies" | "activity" | "keys");
+        let sliding = nav;
+        let marker_id = match &id {
+            gpui::ElementId::NamedInteger(_, i) if nav => *i as usize + 5,
+            _ => match name { "overview"=>0, "copies"=>1, "activity"=>2,"keys"=>3,_=>4 },
+        };
         let primary = matches!(
             name,
             "add-node"
@@ -1172,7 +1216,6 @@ impl Desk {
         );
         let disabled = name == "apply" && !active;
         let selected_source = name == "select-source" && active;
-        let connection = matches!(name, "via-vpn" | "direct");
         let icon_only = text.is_empty() && !nav;
         let tip = if name == "edit-comment" {
             self.tr("Edit server note", "Изменить комментарий")
@@ -1232,6 +1275,15 @@ impl Desk {
                     .px_3()
                     .font_weight(FontWeight::MEDIUM)
             })
+            .when(nav && active, |r| {
+                let marker = self.motion.rail.clone();
+                r.relative().child(gpui::canvas(move |b, w, _| {
+                    let visible = b.intersect(&w.content_mask().bounds);
+                    if visible.size.height > px(0.) && visible.size.width > px(0.) {
+                        marker.target.set(Some((marker_id, visible)));
+                    }
+                }, |_,_,_,_| {}).absolute().inset_0())
+            })
             .when(nav, |r| {
                 r.justify_start()
                     .h(rems(2.25))
@@ -1242,9 +1294,6 @@ impl Desk {
             })
             .text_size(rems(0.82))
             .text_color(rgb(if active { self.accent() } else { self.fg() }))
-            .when(connection && !active, |b| {
-                b.border_1().border_color(rgb(self.line()))
-            })
             .when(active && !selected_source && !primary, |b| {
                 b.when(!sliding, |b| {
                     b.border_1().border_color(rgb(self.selection_color()))
@@ -1391,12 +1440,6 @@ impl Desk {
             if matches!(p, History | Settings | Activity | Files | Restore | Keys) {
                 self.motion.rows = self.motion.totals;
             }
-        }
-        if p != self.page {
-            self.motion.rail = self
-                .rail_position()
-                .filter(|_| self.prefs.motion && rail_index(p).is_some())
-                .map(|y| (std::time::Instant::now(), y));
         }
         self.page = p;
         let hint = if p == Files {
@@ -1671,13 +1714,6 @@ impl Desk {
             },
         )
     }
-    fn rail_position(&self) -> Option<f32> {
-        let target = rail_index(self.page)?;
-        Some(self.motion.rail.map_or(target, |(start, from)| {
-            let t = (start.elapsed().as_secs_f32() * self.prefs.speed() / 0.205).min(1.);
-            from + (target - from) * t * t * (3. - 2. * t)
-        }))
-    }
     fn layout_rail(&self) -> f32 {
         if self.prefs.folded && self.rail_motion.is_none() {
             3.25
@@ -1704,7 +1740,10 @@ impl Desk {
         let folded = self.prefs.folded && self.rail_motion.is_none();
         let fade = ((self.rail_width() - 4.) / 6.).clamp(0., 1.);
         const LOGO:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M14 27H39L64 81L89 27H114L77 104H51Z"/></svg>"#;
-        let mut rail = col()
+        let marker=self.motion.rail.clone();
+        let ink=rgb(self.selection_color());
+        let speed=if self.prefs.motion{self.prefs.speed()}else{0.};
+        let mut rail = col().relative()
             .w(rems(self.rail_width())).overflow_x_hidden()
             .flex_shrink_0()
             .h_full()
@@ -1737,19 +1776,6 @@ impl Desk {
                     })),
             );
         let mut menu = col().relative().flex_shrink_0().gap_1();
-        if let Some(y) = self.rail_position() {
-            menu = menu.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(rems(y * 2.5))
-                    .w_full()
-                    .h(rems(2.25))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(self.selection_color())),
-            );
-        }
         for (id, p, i, l) in [
             (
                 "overview",
@@ -1773,7 +1799,7 @@ impl Desk {
                 id,
                 if folded { "" } else { l },
                 i,
-                self.page == p,
+                self.page == p && (p != History || self.filter.is_empty()),
                 cx,
                 move |s, w, cx| {
                     s.stack.clear();
@@ -1888,6 +1914,7 @@ impl Desk {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                     }),
             )
+            .child(gpui::canvas(|_,_,_| (),move |_,_,w,_| marker.paint(w,speed,ink)).absolute().inset_0())
             .id("rail")
             .overflow_y_scroll()
             .into_any_element()
@@ -1935,7 +1962,7 @@ impl Desk {
                     self.data
                         .copies
                         .iter()
-                        .filter(|c| &c.date == d)
+                        .filter(|c| calendar_day(&c.date) == d)
                         .map(|c| c.bytes)
                         .reduce(|a, b| a + b)
                 } else {
@@ -2634,7 +2661,7 @@ impl Desk {
         for (i, h) in hosts.into_iter().enumerate() {
             let copies: Vec<_> = self.data.copies.iter().filter(|c| c.host == h).collect();
 
-            let on = copies.first().is_some_and(|c| c.date == day);
+            let on = copies.first().is_some_and(|c| calendar_day(&c.date) == day);
             let star = self.prefs.stars.iter().any(|x| x == h);
             let role = self
                 .prefs
@@ -2756,7 +2783,7 @@ impl Desk {
                                         .data
                                         .copies
                                         .iter()
-                                        .any(|c| c.host == h && c.date == day))
+                                        .any(|c| c.host == h && calendar_day(&c.date) == day))
                                     .count(),
                                 archive::HOSTS.len(),
                                 self.tr("today", "сегодня")
@@ -2889,7 +2916,7 @@ impl Desk {
             .copies
             .iter()
             .filter(|c| host.is_empty() || &c.host == host)
-            .map(|c| c.date.as_str());
+            .map(|c| calendar_day(&c.date));
         let latest = dates.clone().max().map(str::to_owned);
         let first = dates.min().map(str::to_owned);
         let ru = self.prefs.language == "ru";
@@ -2921,9 +2948,9 @@ impl Desk {
                         .copies
                         .iter()
                         .filter(|c| host.is_empty() || &c.host == host)
-                        .filter_map(|c| c.date.parse().ok())
+                        .filter_map(|c| calendar_day(&c.date).parse().ok())
                         .collect();
-                    let selected = current
+                    let selected = calendar_day(current)
                         .parse()
                         .ok()
                         .filter(|d| available.contains(d))
@@ -3002,12 +3029,12 @@ impl Desk {
             return;
         }
         if let Some(active) = &self.active {
-            if active.date != date
+            if calendar_day(&active.date) != date
                 && let Some(target) = self
                     .data
                     .copies
                     .iter()
-                    .find(|c| c.host == active.host && c.date == date)
+                    .find(|c| c.host == active.host && calendar_day(&c.date) == date)
                     .cloned()
             {
                 self.load(target, w, cx)
@@ -3251,11 +3278,11 @@ impl Desk {
                 continue;
             }
             {
-                let day = recent.entry(c.date.as_str()).or_insert((0usize, 0u64));
+                let day = recent.entry(calendar_day(&c.date)).or_insert((0usize, 0u64));
                 day.0 += 1;
                 day.1 += c.bytes;
             }
-            if self.date.is_empty() || self.date == c.date {
+            if self.date.is_empty() || self.date == calendar_day(&c.date) {
                 copies.push(idx);
                 total += c.bytes;
             }
@@ -5904,6 +5931,16 @@ impl gpui::AssetSource for VaultAssets {
     }
 }
 type Current = std::rc::Rc<std::cell::RefCell<Option<gpui::WeakEntity<Desk>>>>;
+#[cfg(windows)]
+pub fn run() {
+    gpui_platform::application()
+        .with_assets(VaultAssets)
+        .run(|cx| {
+            gpui_component::init(cx);
+            open_desktop(cx, Current::default(), false);
+        })
+}
+#[cfg(unix)]
 pub fn run() {
     use crate::tray::{self, Action};
     gpui_platform::application()
@@ -5988,6 +6025,8 @@ fn open_desktop(cx: &mut gpui::App, current: Current, settings: bool) {
         },
         move |w, cx| {
             w.set_window_title("Veyra");
+            #[cfg(windows)]
+            tray::install(w);
             let view = cx.new(|cx| Desk::new(w, cx));
             if settings {
                 view.update(cx, |s, cx| s.nav(Settings, w, cx));
