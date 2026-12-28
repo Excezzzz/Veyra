@@ -162,6 +162,13 @@ fn ease(t: f32) -> f32 {
 fn wave(elapsed: f32, index: usize, count: usize, spread: f32, duration: f32) -> f32 {
     ease((elapsed - spread * index as f32 / count.saturating_sub(1).max(1) as f32) / duration)
 }
+fn row_fade(ms: f32, index: usize, count: usize) -> f32 {
+    let spread = (count.saturating_sub(1) as f32 * 22.).min(120.);
+    0.32 + 0.68 * wave(ms, index, count, spread, 170.)
+}
+fn grid_fade(ms: f32, week: usize, day: usize, weeks: usize) -> f32 {
+    wave(ms, week * 2 + day, weeks * 2 + 5, 260., 170.)
+}
 fn mix(light: u32, dark: u32, t: f32) -> u32 {
     if t <= 0. {
         return light;
@@ -1067,34 +1074,14 @@ impl Desk {
     fn hot(&self) -> u32 {
         self.tone(0x181818, 0xe7ebf3)
     }
-    // Keep virtual row metrics constant, including while a row is partly revealed.
-    fn list_row(&self, index: usize, height: f32, item: impl IntoElement) -> AnyElement {
-        let Some(start) = self.motion.rows.filter(|_| self.prefs.motion && index < 12) else {
-            return item.into_any_element();
-        };
-        let fraction = wave(
-            start.elapsed().as_secs_f32() * 1000. * self.prefs.speed(),
-            index,
-            12,
-            132.,
-            158.,
-        );
-        if fraction >= 1. {
-            return item.into_any_element();
-        }
-        col()
-            .h(rems(height))
-            .flex_shrink_0()
-            .w_full()
-            .child(
-                div()
-                    .overflow_hidden()
-                    .w_full()
-                    .h(rems(height * fraction))
-                    .opacity(fraction)
-                    .child(div().w_full().h(rems(height)).flex_shrink_0().child(item)),
+    fn row_opacity(&self, index: usize, count: usize) -> f32 {
+        self.motion.rows.map_or(1., |start| {
+            row_fade(
+                start.elapsed().as_secs_f32() * 1000. * self.prefs.speed(),
+                index,
+                count,
             )
-            .into_any_element()
+        })
     }
     fn animated_size(&self, n: u64) -> String {
         sized(
@@ -2352,24 +2339,8 @@ impl Desk {
                     .flex_shrink_0()
                     .rounded(px(2.));
                 line = line.child(cell.when(date <= now, |b| {
-                    let distance = (weeks - 1 - week) * 7
-                        + day.abs_diff(now.weekday().num_days_from_monday() as usize) * 3;
-                    let progress =
-                        elapsed.map_or(1., |ms| wave(ms, distance, weeks * 7 + 18, 270., 160.));
-                    let cell = if level == 0 || progress >= 1. {
-                        b.bg(rgb(colors[level]))
-                    } else {
-                        b.flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(colors[0]))
-                            .child(
-                                div()
-                                    .size(rems(cell_size * progress))
-                                    .rounded(px(2.))
-                                    .bg(rgb(colors[level])),
-                            )
-                    };
+                    let progress = elapsed.map_or(1., |ms| grid_fade(ms, week, day, weeks));
+                    let cell = b.bg(rgb(colors[level])).opacity(0.22 + 0.78 * progress);
                     cell.when(date == now, |b| b.border_1().border_color(rgb(self.fg())))
                         .tooltip(move |w, cx| {
                             gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx)
@@ -2473,6 +2444,10 @@ impl Desk {
         } else {
             [0xc9c9c9, 0xa0a0a0, 0x747474, 0x474747, 0x141414]
         };
+        let elapsed = self
+            .motion
+            .totals
+            .map(|t| t.elapsed().as_secs_f32() * 1000. * self.prefs.speed());
         let mut strip = row().gap(px(3.)).flex_shrink_0();
         for pos in (0..5).rev() {
             if let Some(&c) = copies.get(pos) {
@@ -2485,6 +2460,9 @@ impl Desk {
                         .size(rems(0.83))
                         .rounded(px(2.))
                         .bg(rgb(shade))
+                        .opacity(
+                            elapsed.map_or(1., |ms| 0.4 + 0.6 * wave(ms, 4 - pos, 5, 150., 180.)),
+                        )
                         .cursor_pointer()
                         .hover(|r| r.border_1().border_color(rgb(self.fg())))
                         .tooltip(move |w, cx| {
@@ -2583,6 +2561,7 @@ impl Desk {
         let roomy =
             f32::from(w.viewport_size().width) / f32::from(w.rem_size()) - self.rail_width() > 53.;
         let mut table = col().flex_shrink_0();
+        let mut rows = Vec::new();
         let day = today();
         let mut hosts = archive::HOSTS.to_vec();
         hosts.sort_by_key(|h| !self.prefs.stars.iter().any(|v| v == h));
@@ -2669,8 +2648,14 @@ impl Desk {
                     .child(self.muted("—").w(relative(0.1)))
                     .child(div().w(rems(4.5)));
             }
-            table = table.child(self.list_row(i, if self.prefs.compact { 2.35 } else { 3.25 }, r));
+            rows.push(r);
         }
+        let count = rows.len();
+        table = table.children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(i, r)| r.opacity(self.row_opacity(i, count))),
+        );
         col()
             .gap_3()
             .child(
@@ -3341,8 +3326,10 @@ impl Desk {
                             "snapshots",
                             copies.len(),
                             cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                                let count = range.len();
                                 range
-                                    .map(|i| {
+                                    .enumerate()
+                                    .map(|(position, i)| {
                                         let c = &s.data.copies[copies[i]];
                                         let target = c.clone();
                                         let check = target.clone();
@@ -3435,7 +3422,7 @@ impl Desk {
                                                     )
                                                 },
                                             )));
-                                        s.list_row(i, if s.prefs.compact { 2.35 } else { 3. }, item)
+                                        item.opacity(s.row_opacity(position, count))
                                     })
                                     .collect()
                             }),
