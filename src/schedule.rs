@@ -39,12 +39,13 @@ impl Schedule {
     }
 
     pub fn due(self, today: &str, hour: u8, latest: Option<&str>) -> bool {
-        if hour < self.hour {
-            return false;
-        }
-        let Some(last) = latest else { return true };
+        let Some(last) = latest else { return hour >= self.hour };
         match (ordinal(today), ordinal(last)) {
-            (Some(now), Some(prev)) => now - prev >= i32::from(self.days),
+            (Some(now), Some(prev)) => {
+                let elapsed = now - prev;
+                let days = i32::from(self.days);
+                elapsed > days || (elapsed == days && hour >= self.hour)
+            }
             _ => false,
         }
     }

@@ -404,7 +404,6 @@ fn launch(exe: &Path, dir: &Path) -> io::Result<std::process::Child> {
     let ack = dir.join(format!("ready-{token}"));
     let mut command = Command::new(exe);
     command.arg(format!("--updated={token}"));
-    #[cfg(unix)]
     if crate::tray::login_launch() {
         command.arg("--tray");
     }

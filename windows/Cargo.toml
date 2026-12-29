@@ -1,6 +1,6 @@
 [package]
 name = "veyra"
-version = "1.6.0-beta.10"
+version = "1.6.0-beta.11"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -22,6 +22,7 @@ zip = { version = "9.10.1", default-features = false }
 resvg = {version="0.49",default-features=false,features=["text","system-fonts"]}
 roxmltree="0.21"
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 gpui = "0.3"
 gpui_platform = "0.3"
 gpui-component = "=1.1.0"

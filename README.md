@@ -6,10 +6,10 @@ Back up Linux servers to your laptop over SSH. Choose files, schedule encrypted 
 
 | Desktop | Ready to install |
 | --- | --- |
-| Windows 11 x64 | [Setup EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.10/veyra-1.6.0-beta.10-windows-x64-setup.exe) |
-| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.13/veyra_1.5.13-1_amd64.deb) |
-| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.13/veyra-1.5.13-1.x86_64.rpm) |
-| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.13/veyra-1.5.13-linux-x86_64.tar.gz) |
+| Windows 11 x64 | [Setup EXE · beta](https://github.com/Excezzzz/Veyra/releases/download/v1.6.0-beta.11/veyra-1.6.0-beta.11-windows-x64-setup.exe) |
+| Ubuntu 24.04 / Debian 13 | [DEB](https://github.com/Excezzzz/Veyra/releases/download/v1.5.14/veyra_1.5.14-1_amd64.deb) |
+| Fedora 43 | [RPM](https://github.com/Excezzzz/Veyra/releases/download/v1.5.14/veyra-1.5.14-1.x86_64.rpm) |
+| Other Linux x86-64 · glibc 2.39+ | [Portable tar.gz](https://github.com/Excezzzz/Veyra/releases/download/v1.5.14/veyra-1.5.14-linux-x86_64.tar.gz) |
 
 **Windows** — run Setup, then open Veyra from Start. For a portable copy, download the standalone EXE. Remove Setup installations through **Installed apps**.
 

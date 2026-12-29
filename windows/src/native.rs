@@ -309,6 +309,10 @@ pub fn start() {
         std::process::exit(1)
     }
 }
+pub fn configure_background(on: bool) -> Result<()> {
+    fs::create_dir_all(config())?;
+    crate::task::configure(&config(), on)
+}
 pub fn background_tick() -> Result<()> {
     if !crate::task::allowed(&config()) {
         return Ok(());
@@ -349,7 +353,7 @@ fn run() -> Result<()> {
             continue;
         }
         if matches!(e, std::fs::TryLockError::WouldBlock) {
-            crate::tray::activate();
+            if !crate::tray::login_launch() { crate::tray::activate(); }
             return Ok(());
         }
         return Err(e.into());

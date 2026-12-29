@@ -34,10 +34,18 @@ fn run() -> anyhow::Result<()> {
         .map(std::path::PathBuf::from)
         .collect();
     match args.as_slice() {
+        #[cfg(windows)]
+        [op] if op == std::path::Path::new("--enable-autostart") => Ok(tray::set_login(true)?),
+        #[cfg(windows)]
+        [op] if op == std::path::Path::new("--disable-autostart") => Ok(tray::set_login(false)?),
         [op, key, archive] if op == std::path::Path::new("--verify") => {
             store::scan(archive, &store::identity(key)?, None)?;
             Ok(())
         }
+        #[cfg(windows)]
+        [op] if op == std::path::Path::new("--enable-schedule") => native::configure_background(true),
+        #[cfg(windows)]
+        [op] if op == std::path::Path::new("--disable-schedule") => native::configure_background(false),
         #[cfg(windows)]
         [op] if op == std::path::Path::new("--scheduled") => native::scheduled(false),
         #[cfg(windows)]
@@ -91,7 +99,7 @@ fn run() -> anyhow::Result<()> {
 }
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
-    if std::env::args_os().len() == 1
+    if tray::login_launch() || std::env::args_os().len() == 1
         || (std::env::args_os().len() == 2
             && std::env::args_os().nth(1).is_some_and(|s| {
                 s == "--relaunch" || s.to_string_lossy().starts_with("--updated=")

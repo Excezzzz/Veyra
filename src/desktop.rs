@@ -331,7 +331,6 @@ impl Motion {
 }
 
 struct Desk {
-    #[cfg(unix)]
     login_enabled: bool,
     motion: Motion,
     recovery: Option<recovery::Recovery>,
@@ -591,7 +590,6 @@ impl Desk {
         })
         .detach();
         let mut s = Self {
-            #[cfg(unix)]
             login_enabled: tray::login_enabled(),
             motion: Motion::default(),
             comment,
@@ -4832,7 +4830,6 @@ impl Desk {
                 |p, v| p.wrap = v,
             ))
             .map(|r| {
-                #[cfg(unix)]
                 let r = {
                     let label = self.tr("Start Veyra in the tray at sign-in", "Запускать Veyra в трее при входе в систему");
                     r.child(option(label).child(
@@ -6164,6 +6161,10 @@ fn open_desktop(cx: &mut gpui::App, current: Current, settings: bool) {
     let bounds = Bounds::centered(None, size(px(1360.), px(880.)), cx);
     cx.open_window(
         WindowOptions {
+            #[cfg(windows)]
+            show: !tray::login_launch(),
+            #[cfg(windows)]
+            focus: !tray::login_launch(),
             app_id: Some("statusnik-vault".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(980.), px(640.))),
@@ -6177,7 +6178,12 @@ fn open_desktop(cx: &mut gpui::App, current: Current, settings: bool) {
             w.set_window_title("Veyra");
             w.on_next_frame(|_, _| update::ready());
             #[cfg(windows)]
-            tray::install(w);
+            {
+                let installed = tray::install(w);
+                if tray::login_launch() && !installed {
+                    w.activate_window();
+                }
+            }
             let view = cx.new(|cx| Desk::new(w, cx));
             if settings {
                 view.update(cx, |s, cx| s.nav(Settings, w, cx));
@@ -6279,5 +6285,7 @@ fn open_desktop(cx: &mut gpui::App, current: Current, settings: bool) {
         },
     )
     .detach_and_log_err(cx);
-    cx.activate(true)
+    if !tray::login_launch() {
+        cx.activate(true)
+    }
 }

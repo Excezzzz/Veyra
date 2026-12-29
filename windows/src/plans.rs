@@ -100,6 +100,10 @@ impl Plan {
         self.last = Some((time, output.is_some()));
         if output.is_some() {
             self.latest = output;
+        } else if self.interval != 0 {
+            // A failed attempt does not consume today's scheduled backup.
+            self.due = time.saturating_add(300);
+            return;
         }
         self.due = match self.hour {
             Some(hour) if self.interval >= 24 => next_due(time, self.interval / 24, hour),

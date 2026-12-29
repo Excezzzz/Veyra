@@ -85,12 +85,48 @@ pub fn configure(base: &Path, on: bool) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(base)?;
     tmp.write_all(cmd.as_bytes())?;
     tmp.as_file().sync_all()?;
+    // schtasks' simple minute trigger defaults to AC power only. Use a
+    // repeating interactive-user task so laptops can catch up on battery.
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    ensure!(n > 0 && n < buf.len());
+    let shell = PathBuf::from(String::from_utf16(&buf[..n])?)
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    // The script is constant. Pass the executable path as data, never shell source.
+    let script = r#"
+$ErrorActionPreference='Stop'
+$service=New-Object -ComObject Schedule.Service
+$service.Connect()
+$task=$service.NewTask(0)
+$task.Settings.DisallowStartIfOnBatteries=$false
+$task.Settings.StopIfGoingOnBatteries=$false
+$task.Settings.StartWhenAvailable=$true
+$task.Settings.ExecutionTimeLimit='PT3H'
+$task.Settings.MultipleInstances=2
+$trigger=$task.Triggers.Create(1)
+$trigger.StartBoundary=(Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss')
+$trigger.Repetition.Interval='PT5M'
+$action=$task.Actions.Create(0)
+$action.Path=$env:VEYRA_TASK_EXE
+$action.Arguments='--background'
+$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$service.GetFolder('\').RegisterTaskDefinition($env:VEYRA_TASK_ID,$task,6,$user,$null,3) | Out-Null
+"#;
     ensure!(
-        tool()?
+        Command::new(shell)
+            .creation_flags(0x08000000)
+            .env("VEYRA_TASK_ID", &id)
+            .env("VEYRA_TASK_EXE", std::env::current_exe()?)
             .args([
-                "/Create", "/TN", &id, "/TR", &cmd, "/SC", "MINUTE", "/MO", "5", "/IT", "/RL",
-                "LIMITED", "/F"
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script
             ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()?
             .success(),
         crate::locale::tr(

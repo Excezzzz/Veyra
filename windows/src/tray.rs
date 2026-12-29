@@ -22,6 +22,7 @@ pub fn activate() {
         }
     }
 }
+static LOGIN_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const CALLBACK: u32 = WM_APP + 0x561;
 const ICON_ID: u32 = 1;
 const SHOW: i32 = 1;
@@ -53,6 +54,10 @@ pub fn install(window: &impl HasWindowHandle) -> bool {
         if !add_icon(hwnd) {
             RemoveWindowSubclass(hwnd, Some(proc), CALLBACK as usize);
             return false;
+        }
+        if login_launch() {
+            LOGIN_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
+            ShowWindow(hwnd, SW_HIDE);
         }
     }
     true
@@ -92,6 +97,7 @@ unsafe fn detach(hwnd: HWND) {
 }
 
 unsafe fn show(hwnd: HWND) {
+    LOGIN_HIDDEN.store(false, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         ShowWindow(
             hwnd,
@@ -165,6 +171,14 @@ unsafe extern "system" fn proc(
 ) -> LRESULT {
     unsafe {
         match msg {
+            // GPUI applies its initial placement after the first frame even
+            // for a hidden window. Keep it hidden until explicit activation.
+            WM_WINDOWPOSCHANGING
+                if lp != 0 && LOGIN_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                let pos = lp as *mut WINDOWPOS;
+                (*pos).flags = ((*pos).flags & !SWP_SHOWWINDOW) | SWP_NOACTIVATE;
+            }
             _ if msg != 0 && msg == ACTIVATE.load(std::sync::atomic::Ordering::Acquire) => {
                 show(hwnd);
                 return 0;
@@ -199,5 +213,62 @@ unsafe extern "system" fn proc(
             _ => {}
         }
         DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+pub fn login_launch() -> bool {
+    std::env::args_os().skip(1).any(|s| s == "--tray")
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+fn login_command() -> std::io::Result<String> {
+    let path = std::env::current_exe()?;
+    let path = path
+        .to_str()
+        .filter(|s| !s.contains(['"', '\r', '\n']))
+        .ok_or_else(|| std::io::Error::other("Unsupported Veyra path"))?;
+    let command = format!("\"{path}\" --tray");
+    if command.encode_utf16().count() >= 260 {
+        return Err(std::io::Error::other("Move Veyra to a shorter path"));
+    }
+    Ok(command)
+}
+
+pub fn login_enabled() -> bool {
+    use winreg::{RegKey, enums::*};
+    login_command().is_ok_and(|expected| {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN, KEY_READ | KEY_WOW64_64KEY)
+            .and_then(|key| key.get_value::<String, _>("Veyra"))
+            .is_ok_and(|s| s == expected)
+    })
+}
+
+pub fn set_login(enabled: bool) -> std::io::Result<()> {
+    use winreg::{RegKey, enums::*};
+    let expected = login_command()?;
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let access = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY;
+    let key = if enabled {
+        user.create_subkey_with_flags(RUN, access)?.0
+    } else {
+        match user.open_subkey_with_flags(RUN, access) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        }
+    };
+    match key.get_value::<String, _>("Veyra") {
+        Ok(value) if value != expected => Err(std::io::Error::other(
+            "Disable startup in the other Veyra installation first",
+        )),
+        Ok(_) if !enabled => key.delete_value("Veyra"),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if enabled {
+                key.set_value("Veyra", &expected)?;
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }

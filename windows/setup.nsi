@@ -5,14 +5,14 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
-!define VERSION "1.6.0-beta.10"
+!define VERSION "1.6.0-beta.11"
 !define APP "$LOCALAPPDATA\Programs\Veyra"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Veyra"
 Name "Veyra"
-OutFile "veyra-1.6.0-beta.10-windows-x64-setup.exe"
+OutFile "veyra-1.6.0-beta.11-windows-x64-setup.exe"
 InstallDir "${APP}"
 BrandingText "Veyra by maltronic.dev"
-VIProductVersion "1.6.0.10"
+VIProductVersion "1.6.0.11"
 VIAddVersionKey "ProductName" "Veyra"
 VIAddVersionKey "CompanyName" "maltronic.dev"
 VIAddVersionKey "FileDescription" "Veyra Setup"
@@ -125,6 +125,10 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Veyra.lnk"
   ${If} ${Errors}
     !insertmacro StopWith Busy
+  ${EndIf}
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Veyra"
+  ${If} $0 == '"$INSTDIR\Veyra.exe" --tray'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Veyra"
   ${EndIf}
   DeleteRegKey HKCU "${KEY}"
   Delete "$INSTDIR\Uninstall.exe"

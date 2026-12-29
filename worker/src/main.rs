@@ -221,7 +221,7 @@ fn publish(new: &str) -> Result<()> {
     Ok(())
 }
 // Existing 1.5.7/1.5.8 nodes speak the same collection protocol.
-const PREVIOUS_WORKER: &str = "bbca961c635c1f78eb2b5fa662615e1ed90a48a4b6678ea10bbf9b4f020b2577|abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
+const PREVIOUS_WORKER: &str = "c07c02cf66dde310e1ba1390f2569d4a58c67bbe58814c2c4ff3ec1dc8a22815|bbca961c635c1f78eb2b5fa662615e1ed90a48a4b6678ea10bbf9b4f020b2577|abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
 fn remote(h: &str, action: &str) -> Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let bytes = fs::read(exe)?;
