@@ -60,7 +60,48 @@ pub fn active(base: &Path) -> bool {
     })()
     .unwrap_or(false)
 }
+// Serialize upgrades with the user's on/off switch across GUI, Setup and task.
+fn registration_lock(base: &Path) -> Result<fs::File> {
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(base.join("task.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn revision(id: &str, cmd: &str) -> String {
+    format!("2\n{id}\n{cmd}")
+}
+
+// Never take over another portable copy or enable a previously disabled plan.
+pub fn migrate(base: &Path) -> Result<()> {
+    if !allowed(base) {
+        return Ok(());
+    }
+    let _lock = registration_lock(base)?;
+    if !allowed(base) {
+        return Ok(());
+    }
+    ensure!(base.join("task-id").is_file(), "Missing scheduler ID");
+    if fs::read_to_string(base.join("task-version"))
+        .ok()
+        .as_deref()
+        == Some(revision(&name(base)?, &action()?).as_str())
+    {
+        return Ok(());
+    }
+    register(base, true, true)
+}
+
 pub fn configure(base: &Path, on: bool) -> Result<()> {
+    let _lock = registration_lock(base)?;
+    register(base, on, false)
+}
+
+fn register(base: &Path, on: bool, migrating: bool) -> Result<()> {
     let flag = base.join("enabled");
     if !on {
         if flag.try_exists()? {
@@ -97,24 +138,37 @@ pub fn configure(base: &Path, on: bool) -> Result<()> {
 $ErrorActionPreference='Stop'
 $service=New-Object -ComObject Schedule.Service
 $service.Connect()
-$task=$service.NewTask(0)
+$root=$service.GetFolder('\')
+$mode=6
+if ($env:VEYRA_MIGRATING -eq '1') {
+    $old=$root.GetTask($env:VEYRA_TASK_ID)
+    $actions=$old.Definition.Actions
+    if ($actions.Count -ne 1 -or $actions.Item(1).Path -ne $env:VEYRA_TASK_EXE -or $actions.Item(1).Arguments -ne '--background') {throw 'Unexpected task'}
+    $mode=4
+    $task=$old.Definition
+} else {
+    $task=$service.NewTask(0)
+}
 $task.Settings.DisallowStartIfOnBatteries=$false
 $task.Settings.StopIfGoingOnBatteries=$false
 $task.Settings.StartWhenAvailable=$true
 $task.Settings.ExecutionTimeLimit='PT3H'
 $task.Settings.MultipleInstances=2
-$trigger=$task.Triggers.Create(1)
-$trigger.StartBoundary=(Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss')
-$trigger.Repetition.Interval='PT5M'
-$action=$task.Actions.Create(0)
-$action.Path=$env:VEYRA_TASK_EXE
-$action.Arguments='--background'
+if ($mode -eq 6) {
+    $trigger=$task.Triggers.Create(1)
+    $trigger.StartBoundary=(Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss')
+    $trigger.Repetition.Interval='PT5M'
+    $action=$task.Actions.Create(0)
+    $action.Path=$env:VEYRA_TASK_EXE
+    $action.Arguments='--background'
+}
 $user=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$service.GetFolder('\').RegisterTaskDefinition($env:VEYRA_TASK_ID,$task,6,$user,$null,3) | Out-Null
+$root.RegisterTaskDefinition($env:VEYRA_TASK_ID,$task,$mode,$user,$null,3) | Out-Null
 "#;
     ensure!(
         Command::new(shell)
             .creation_flags(0x08000000)
+            .env("VEYRA_MIGRATING", if migrating { "1" } else { "0" })
             .env("VEYRA_TASK_ID", &id)
             .env("VEYRA_TASK_EXE", std::env::current_exe()?)
             .args([
@@ -134,7 +188,10 @@ $service.GetFolder('\').RegisterTaskDefinition($env:VEYRA_TASK_ID,$task,6,$user,
             "Планировщик Windows отклонил задачу. Проверьте права учётной записи."
         )
     );
-    tmp.persist(flag)?;
+    if !migrating {
+        tmp.persist(flag)?;
+    }
+    fs::write(base.join("task-version"), revision(&id, &cmd))?;
     Ok(())
 }
 pub fn allowed(base: &Path) -> bool {

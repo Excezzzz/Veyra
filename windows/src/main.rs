@@ -43,6 +43,8 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         #[cfg(windows)]
+        [op] if op == std::path::Path::new("--migrate-schedule") => native::migrate_schedule(),
+        #[cfg(windows)]
         [op] if op == std::path::Path::new("--enable-schedule") => native::configure_background(true),
         #[cfg(windows)]
         [op] if op == std::path::Path::new("--disable-schedule") => native::configure_background(false),

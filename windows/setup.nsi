@@ -5,14 +5,14 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
-!define VERSION "1.6.0-beta.11"
+!define VERSION "1.6.0-beta.12"
 !define APP "$LOCALAPPDATA\Programs\Veyra"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Veyra"
 Name "Veyra"
-OutFile "veyra-1.6.0-beta.11-windows-x64-setup.exe"
+OutFile "veyra-1.6.0-beta.12-windows-x64-setup.exe"
 InstallDir "${APP}"
 BrandingText "Veyra by maltronic.dev"
-VIProductVersion "1.6.0.11"
+VIProductVersion "1.6.0.12"
 VIAddVersionKey "ProductName" "Veyra"
 VIAddVersionKey "CompanyName" "maltronic.dev"
 VIAddVersionKey "FileDescription" "Veyra Setup"
@@ -35,6 +35,8 @@ LangString Welcome ${LANG_ENGLISH} "Install Veyra for your Windows account. Open
 LangString Welcome ${LANG_RUSSIAN} "Veyra установится для вашей учётной записи и появится в меню «Пуск».$\r$\n$\r$\nЕсли Veyra запущена, выйдите из неё через трей. Ключи и резервные копии хранятся отдельно."
 LangString Busy ${LANG_ENGLISH} "Quit Veyra from the tray and wait for backups to finish. Check write access and retry."
 LangString Busy ${LANG_RUSSIAN} "Выйдите из Veyra через трей и дождитесь завершения копирования. Проверьте права на запись и повторите попытку."
+LangString Migration ${LANG_ENGLISH} "Veyra was installed but Windows could not update the existing task. Veyra will retry at startup."
+LangString Migration ${LANG_RUSSIAN} "Veyra установлена, но Windows не удалось обновить задачу. Veyra повторит попытку при запуске."
 LangString Task ${LANG_ENGLISH} "Could not safely remove the scheduled task. Disable scheduling in Veyra and try again."
 LangString Task ${LANG_RUSSIAN} "Не удалось безопасно удалить задачу. Отключите расписание в Veyra и повторите попытку."
 LangString Conflict ${LANG_ENGLISH} "The destination already contains a different installation. Move it first."
@@ -97,6 +99,12 @@ Section
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
   ${If} ${Errors}
     !insertmacro StopWith Busy
+  ${EndIf}
+  ClearErrors
+  ExecWait '"$INSTDIR\Veyra.exe" --migrate-schedule' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    !insertmacro StopWith Migration
   ${EndIf}
 SectionEnd
 

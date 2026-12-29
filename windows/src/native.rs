@@ -313,10 +313,14 @@ pub fn configure_background(on: bool) -> Result<()> {
     fs::create_dir_all(config())?;
     crate::task::configure(&config(), on)
 }
+pub fn migrate_schedule() -> Result<()> {
+    crate::task::migrate(&config())
+}
 pub fn background_tick() -> Result<()> {
     if !crate::task::allowed(&config()) {
         return Ok(());
     }
+    let _ = migrate_schedule();
     let lock = fs::File::options()
         .create(true)
         .truncate(false)
@@ -359,6 +363,7 @@ fn run() -> Result<()> {
         return Err(e.into());
     }
     std::thread::spawn(|| {
+        let _ = migrate_schedule();
         loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
             if config().join("enabled").exists() && !BUSY.load(Ordering::Acquire) {
