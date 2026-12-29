@@ -132,4 +132,14 @@ else
         fi
     fi
 fi
-if [[ $mode != node ]]; then systemctl --user daemon-reload 2>/dev/null || true; fi
+if [[ $mode != node ]]; then
+    desktop=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/veyra.desktop
+    gui="$HOME/$bin/statusnik-vault"
+    if [[ $mode == package ]]; then gui=/usr/lib/veyra/bin/statusnik-vault; fi
+    if [[ -f $desktop && ! -L $desktop && -O $desktop && ! -e $gui ]] &&
+       grep -Fxq 'X-Veyra-Managed=true' "$desktop" &&
+       grep -Fxq "Exec=\"$gui\" --tray" "$desktop"; then
+        rm -- "$desktop"
+    fi
+    systemctl --user daemon-reload 2>/dev/null || true
+fi

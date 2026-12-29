@@ -238,6 +238,15 @@ fn main() {
     unsafe {
         libc::umask(0o077);
     }
+    if let Some(arg) = std::env::args_os().nth(1)
+        && (arg == "--enable-autostart" || arg == "--disable-autostart")
+    {
+        if let Err(e) = tray::set_login(arg == "--enable-autostart") {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let folder = archive::home().join(".config/statusnik-backup");
     std::fs::create_dir_all(&folder).expect("Veyra config folder");
     if update::startup() {
@@ -249,7 +258,7 @@ fn main() {
         .open(folder.join("window.lock"))
         .expect("Veyra lock");
     if instance.try_lock().is_err() {
-        if !tray::activate() {
+        if !tray::login_launch() && !tray::activate() {
             focus_niri(None);
         }
         return;

@@ -402,9 +402,13 @@ fn launch(exe: &Path, dir: &Path) -> io::Result<std::process::Child> {
         .map_err(|_| invalid())?;
     let token = format!("{:032x}", u128::from_be_bytes(random));
     let ack = dir.join(format!("ready-{token}"));
-    let mut child = Command::new(exe)
-        .arg(format!("--updated={token}"))
-        .spawn()?;
+    let mut command = Command::new(exe);
+    command.arg(format!("--updated={token}"));
+    #[cfg(unix)]
+    if crate::tray::login_launch() {
+        command.arg("--tray");
+    }
+    let mut child = command.spawn()?;
     let start = Instant::now();
     loop {
         if child.try_wait()?.is_some() {

@@ -331,6 +331,8 @@ impl Motion {
 }
 
 struct Desk {
+    #[cfg(unix)]
+    login_enabled: bool,
     motion: Motion,
     recovery: Option<recovery::Recovery>,
     recent: BTreeMap<String, Vec<String>>,
@@ -589,6 +591,8 @@ impl Desk {
         })
         .detach();
         let mut s = Self {
+            #[cfg(unix)]
+            login_enabled: tray::login_enabled(),
             motion: Motion::default(),
             comment,
             editing_comment: None,
@@ -4827,6 +4831,26 @@ impl Desk {
                 p.wrap,
                 |p, v| p.wrap = v,
             ))
+            .map(|r| {
+                #[cfg(unix)]
+                let r = {
+                    let label = self.tr("Start Veyra in the tray at sign-in", "Запускать Veyra в трее при входе в систему");
+                    r.child(option(label).child(
+                        Switch::new("launch-at-login")
+                            .accessibility_label(label)
+                            .checked(self.login_enabled)
+                            .color(rgb(self.accent()))
+                            .on_change(cx.listener(|s, on: &bool, _, cx| {
+                                if let Err(e) = tray::set_login(*on) {
+                                    s.message = e.to_string();
+                                }
+                                s.login_enabled = tray::login_enabled();
+                                cx.notify();
+                            })),
+                    ))
+                };
+                r
+            })
             .child(toggle(
                 "tray-on-close",
                 self.tr(
@@ -6071,7 +6095,25 @@ pub fn run() {
                 }
             })
             .detach();
-            open_desktop(cx, current.clone(), false);
+            if tray::login_launch() {
+                if Prefs::load().auto_updates {
+                    std::thread::spawn(|| { let _ = update::check(false); });
+                }
+                // The desktop panel may start later than the XDG autostart target.
+                let pending = current.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(Duration::from_secs(15)).await;
+                    cx.update(|cx| {
+                        if !tray::READY.load(std::sync::atomic::Ordering::Acquire)
+                            && cx.windows().is_empty()
+                        {
+                            open_desktop(cx, pending, false);
+                        }
+                    });
+                }).detach();
+            } else {
+                open_desktop(cx, current.clone(), false);
+            }
             cx.spawn(async move |cx| {
                 while let Some(action) = messages.recv().await {
                     let focus = cx.update(|cx| {

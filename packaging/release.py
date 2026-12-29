@@ -62,7 +62,10 @@ def stage(name, dest):
             sys.exit(f"Review screenshot before packaging: {name}")
     elif name not in BINS:
         data.decode("utf8")
-        for address in re.findall(rb"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", data):
+        addresses = data
+        if name == "windows/setup.nsi":
+            addresses = re.sub(rb'(?m)^VIProductVersion "[0-9]+(?:\.[0-9]+){3}"$', b"", data)
+        for address in re.findall(rb"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", addresses):
             try:
                 ip = ipaddress.IPv4Address(address.decode())
             except ValueError:

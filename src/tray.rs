@@ -194,6 +194,9 @@ fn serve(tx: mpsc::Sender<Action>) -> zbus::Result<()> {
             )
             .is_ok();
         READY.store(ok, Ordering::Release);
+        if ok && login_launch() {
+            crate::update::ready();
+        }
     };
     register();
     for change in changes {
@@ -227,4 +230,66 @@ pub fn start() -> mpsc::Receiver<Action> {
         let _ = tx.try_send(Action::Lost);
     });
     rx
+}
+
+pub fn login_launch() -> bool {
+    std::env::args_os().skip(1).any(|s| s == "--tray")
+}
+
+fn login_file() -> std::path::PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| crate::archive::home().join(".config"))
+        .join("autostart/veyra.desktop")
+}
+
+fn entry(exe: &std::path::Path) -> std::io::Result<String> {
+    let path = exe
+        .to_str()
+        .filter(|s| !s.contains(['\n', '\r', '\\', '"', '`', '$', '%']))
+        .ok_or_else(|| std::io::Error::other("Unsupported Veyra path"))?;
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName=Veyra\nIcon=veyra\nExec=\"{path}\" --tray\nTerminal=false\nX-Veyra-Managed=true\n"
+    ))
+}
+
+pub fn login_enabled() -> bool {
+    std::env::current_exe()
+        .and_then(|exe| entry(&exe))
+        .is_ok_and(|expected| {
+            std::fs::read_to_string(login_file()).is_ok_and(|text| text == expected)
+        })
+}
+
+pub fn set_login(enabled: bool) -> std::io::Result<()> {
+    configure(&login_file(), &std::env::current_exe()?, enabled)
+}
+
+fn configure(file: &std::path::Path, exe: &std::path::Path, enabled: bool) -> std::io::Result<()> {
+    use std::{fs, io::Write};
+    let text = entry(exe)?;
+    match file.symlink_metadata() {
+        Ok(meta) => {
+            if !meta.is_file() || fs::read_to_string(file)? != text {
+                return Err(std::io::Error::other(
+                    "Existing autostart entry belongs to another installation",
+                ));
+            }
+            if !enabled {
+                fs::remove_file(file)?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if enabled {
+                let dir = file.parent().unwrap();
+                fs::create_dir_all(dir)?;
+                let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                tmp.write_all(text.as_bytes())?;
+                tmp.persist_noclobber(file)?;
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(())
 }
