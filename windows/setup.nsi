@@ -11,7 +11,7 @@ SetCompressor /SOLID lzma
 Name "Veyra"
 OutFile "veyra-1.6.0-beta.12-windows-x64-setup.exe"
 InstallDir "${APP}"
-BrandingText "Veyra by maltronic.dev"
+BrandingText "Veyra"
 VIProductVersion "1.6.0.12"
 VIAddVersionKey "ProductName" "Veyra"
 VIAddVersionKey "CompanyName" "maltronic.dev"

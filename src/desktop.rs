@@ -1815,7 +1815,7 @@ impl Desk {
                         .child(gpui::svg().data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M47 27H81L64 64Z"/></svg>"#).absolute().top_0().left_0().size_full().text_color(rgb(self.tone(0x999999,0x505050))))
                     )
                     .when(!folded, |b| {
-                        b.child(col().opacity(fade).flex_shrink_0().child(div().font_weight(FontWeight::MEDIUM).child("Veyra")).child(div().text_size(rems(0.65)).text_color(rgb(self.dim())).child("by maltronic.dev")))
+                        b.child(div().opacity(fade).flex_shrink_0().font_weight(FontWeight::MEDIUM).child("Veyra"))
                             .child(div().flex_1())
                             .child(div().opacity(fade).child(Icon::new(I::PanelLeft)))
                     })
@@ -4928,7 +4928,8 @@ impl Desk {
                 "install-updates",
                 self.tr("Install automatically on next launch", "Устанавливать при следующем запуске"),
                 p.auto_install, |p, v| p.auto_install = v,
-            ), ("install-setting", 0))));
+            ), ("install-setting", 0))))
+            .child(div().mt_4().text_size(rems(0.78)).text_color(rgb(self.dim())).child("by maltronic.dev"));
         let sync_switch = Switch::new("auto")
             .checked(enabled)
             .color(rgb(self.accent()))

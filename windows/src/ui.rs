@@ -1927,7 +1927,7 @@ impl eframe::App for App {
                     (vec![point(89.,27.),point(114.,27.),point(77.,104.),point(51.,104.)],ink),
                     (vec![point(47.,27.),point(81.,27.),point(64.,64.)],ui.visuals().weak_text_color())
                 ]{ui.painter().add(egui::Shape::convex_polygon(points,color,egui::Stroke::NONE));}
-                ui.label(RichText::new("Veyra").size(21.).strong());ui.weak("by maltronic.dev");
+                ui.label(RichText::new("Veyra").size(21.).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(if self.dark==Some(true){tr("Light", "Светлая")}else{tr("Dark", "Тёмная")}).clicked(){self.dark=Some(self.dark!=Some(true));}
                     if ui.button(if russian(){"EN"}else{"RU"}).on_hover_text(tr("Русский","English")).clicked(){

@@ -8,8 +8,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const REPO: &str = "https://github.com/Excezzzz/Veyra-by-maltronic/releases/download";
-const API: &str = "https://api.github.com/repos/Excezzzz/Veyra-by-maltronic/releases?per_page=50";
+const REPO: &str = "https://github.com/Excezzzz/Veyra/releases/download";
+const API: &str = "https://api.github.com/repos/Excezzzz/Veyra/releases?per_page=50";
 const SIGNER: &str = "SHA256:XktVLBl6Ru1lV+OZNtSWYXNJpTs2tZ8CdT8ZoouEgh0";
 #[derive(Default)]
 pub enum State {

@@ -39,4 +39,4 @@ Screenshots from Veyra on Linux with synthetic backups. Windows uses the same GP
 
 Keep recovery keys offline. Never include credentials, logs or backups in public issues. Report vulnerabilities privately.
 
-[AGPL-3.0-only](LICENSE) · [maltronic.dev](https://maltronic.dev)
+[AGPL-3.0-only](LICENSE) · by [maltronic.dev](https://maltronic.dev)
