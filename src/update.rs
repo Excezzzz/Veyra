@@ -388,7 +388,26 @@ fn child_token() -> Option<String> {
     let token = arg.strip_prefix("--updated=")?;
     (token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())).then(|| token.to_owned())
 }
+#[cfg(windows)]
+fn refresh_installed_version() -> io::Result<()> {
+    use winreg::{RegKey, enums::*};
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Veyra",
+        KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
+    )?;
+    let folder: String = key.get_value("InstallLocation")?;
+    let version = env!("CARGO_PKG_VERSION");
+    if std::env::current_exe()? == Path::new(&folder).join("Veyra.exe")
+        && key.get_value::<String, _>("DisplayVersion")? != version
+    {
+        key.set_value("DisplayVersion", &version)?;
+    }
+    Ok(())
+}
+
 pub fn ready() {
+    #[cfg(windows)]
+    let _ = refresh_installed_version();
     if let Some(token) = child_token() {
         let _ = File::create_new(cache().join(format!("ready-{token}")));
     }

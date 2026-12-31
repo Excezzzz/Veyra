@@ -29,6 +29,11 @@ def check(directory, version, signed):
     required = {base + "-linux-x86_64.tar.gz", base + "-source.tar.gz",
                 f"veyra_{version}-1_amd64.deb"}
     optional = {base + "-windows-x64-wsl.exe", base + "-1.x86_64.rpm"}
+    windows = {base + "-windows-x64.exe", base + "-windows-x64-setup.exe"}
+    if tuple(map(int, version.split("."))) >= (1, 6, 0):
+        required.update(windows)
+    else:
+        optional.update(windows)
     files = set(os.listdir(directory)) - {MANIFEST}
     if signed:
         files.discard(SIGNATURE)

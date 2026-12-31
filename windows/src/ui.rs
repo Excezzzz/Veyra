@@ -1906,8 +1906,8 @@ impl eframe::App for App {
                     )
                 } else if self.notice.is_empty() {
                     tr(
-                        "Veyra   /   Windows beta   ·   VPN mode",
-                        "Veyra   /   Windows бета   ·   Режим VPN",
+                        "Veyra   /   Windows   ·   VPN mode",
+                        "Veyra   /   Windows   ·   Режим VPN",
                     )
                 } else {
                     &self.notice

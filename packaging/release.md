@@ -2,26 +2,26 @@
 
 ## Install
 
-[Download your package](https://github.com/Excezzzz/Veyra/releases/tag/v1.5.14) and open the DEB or RPM in your software installer. Launch **Veyra** from the applications menu and [connect a server](../README.md#first-backup). The CLI is available as `veyra`. Scheduled backups stay off until enabled in Settings.
+[Download your package](https://github.com/Excezzzz/Veyra/releases/tag/v1.6.0) and open the DEB or RPM in your software installer. Launch **Veyra** from the applications menu and [connect a server](../README.md#first-backup). The CLI is available as `veyra`. Scheduled backups stay off until enabled in Settings.
 
 If you prefer the terminal, choose one command below.
 
 **Debian 13 or Ubuntu 24.04**
 
 ```sh
-sudo apt install ./veyra_1.5.14-1_amd64.deb
+sudo apt install ./veyra_1.6.0-1_amd64.deb
 ```
 
 **Fedora 43**
 
 ```sh
-sudo dnf install ./veyra-1.5.14-1.x86_64.rpm
+sudo dnf install ./veyra-1.6.0-1.x86_64.rpm
 ```
 
 **Portable Linux archive** — install age, curl and the [desktop dependencies](#dependencies), then run these commands instead.
 
 ```sh
-tar -xzf veyra-1.5.14-linux-x86_64.tar.gz
+tar -xzf veyra-1.6.0-linux-x86_64.tar.gz
 bash veyra/packaging/release-install.sh
 systemctl --user daemon-reload
 ```
