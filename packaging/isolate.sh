@@ -5,6 +5,12 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 out=$(realpath -m "${1:?new release directory required}")
 parent=$(dirname "$out")
 [[ "$out" != "$root" && "$out" != "$root/"* && ! -e "$out" && ! -L "$out" ]]
+if [[ -e "$root/.git" ]]; then
+    git -C "$root" diff --quiet HEAD -- || {
+        echo "Commit or set aside local edits before packaging." >&2
+        exit 1
+    }
+fi
 umask 077
 stage=$(mktemp -d "$parent/.veyra.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

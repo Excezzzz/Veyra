@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, SocketAddrV4};
 pub const HASH: &str = include_str!("../worker.sha256").trim_ascii();
 // Older signed releases installed the same SSH protocol on existing nodes.
-const PREVIOUS: &str = "c07c02cf66dde310e1ba1390f2569d4a58c67bbe58814c2c4ff3ec1dc8a22815|bbca961c635c1f78eb2b5fa662615e1ed90a48a4b6678ea10bbf9b4f020b2577|abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
+const PREVIOUS: &str = "32a125ab4fd6804376f0bbd90d9b385cd973ab335c93a5d2dbea1b90ac536322|c07c02cf66dde310e1ba1390f2569d4a58c67bbe58814c2c4ff3ec1dc8a22815|bbca961c635c1f78eb2b5fa662615e1ed90a48a4b6678ea10bbf9b4f020b2577|abefb9aef65ba9491c44faa34e218b0fee03c33965ea02a1563dc63b6c0faf2f";
 pub fn check_worker() -> String {
     format!(
         r#"set -eu; f="$HOME/.local/bin/statusnik-backup"; test -f "$f"; test ! -L "$f"; case "$(sha256sum < "$f" | cut -d " " -f1)" in {HASH}|{PREVIOUS}) ;; *) exit 1 ;; esac"#

@@ -62,6 +62,10 @@ def stage(name, dest):
             sys.exit(f"Review screenshot before packaging: {name}")
     elif name not in BINS:
         data.decode("utf8")
+        if name.endswith(".rs") and re.search(
+            rb"#\s*\[\s*(?:test\b|ignore\b|cfg\([^]]*\btest\b|\w+::test\b)", data
+        ):
+            sys.exit(f"Non-production Rust code in {name}")
         addresses = data
         if name == "windows/setup.nsi":
             addresses = re.sub(rb'(?m)^VIProductVersion "[0-9]+(?:\.[0-9]+){3}"$', b"", data)
